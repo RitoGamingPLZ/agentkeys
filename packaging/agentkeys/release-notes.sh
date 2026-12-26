@@ -49,8 +49,11 @@ cat <<EOF
 brew tap $repo https://github.com/$repo
 brew install --cask $(echo "$repo" | tr '[:upper:]' '[:lower:]')/agentkeys
 
-# macOS or Linux, script
+# macOS or Linux, script (desktop app)
 curl -fsSL https://github.com/$repo/releases/latest/download/install-agentkeys.sh | sh
+
+# macOS or Linux, headless CLI only (no GUI or FUSE needed)
+curl -fsSL https://github.com/$repo/releases/latest/download/install-agentkeys.sh | sh -s -- --cli
 \`\`\`
 
 \`\`\`powershell
@@ -60,6 +63,9 @@ scoop install agentkeys/agentkeys
 
 # Windows, script (no admin rights)
 irm https://github.com/$repo/releases/latest/download/install-agentkeys.ps1 | iex
+
+# Windows, headless CLI only
+\$env:AGENTKEYS_CLI=1; irm https://github.com/$repo/releases/latest/download/install-agentkeys.ps1 | iex
 \`\`\`
 
 Already installed: quit agentkeys first, then \`brew upgrade\`,
@@ -72,9 +78,12 @@ Already installed: quit agentkeys first, then \`brew upgrade\`,
 EOF
 row "Windows x64, installer" agentkeys-windows-x64-setup.exe
 row "Windows x64, portable" agentkeys-windows-x64-portable.zip
+row "Windows x64, headless CLI" agentkeys-cli-windows-x64.zip
 row "macOS 11+, Apple chips" agentkeys-macos-arm64.dmg
+row "macOS 11+, headless CLI" agentkeys-cli-macos-arm64.tar.gz
 row "Debian 12+, Ubuntu 22.04+" agentkeys-linux-x64.deb
 row "Other Linux" agentkeys-linux-x64.AppImage
+row "Linux x64, headless CLI" agentkeys-cli-linux-x64.tar.gz
 
 cat <<EOF
 
@@ -91,6 +100,6 @@ fi
 cat <<EOF
 
 Built and tested on Windows, macOS and Linux from commit $commit.
-Licence: [GPL-3.0-only](https://github.com/$repo/blob/$commit/app/LICENSE). The source code
-is at that commit and in the archives below; the licences of all parts are in \`THIRD-PARTY.txt\`.
+Licence: desktop app [GPL-3.0-only](https://github.com/$repo/blob/$commit/app/LICENSE), headless CLI [Apache-2.0](https://github.com/$repo/blob/$commit/LICENSE). The source code
+is at that commit and in the archives below; the licences of all parts inside the desktop app are in \`THIRD-PARTY.txt\`.
 EOF

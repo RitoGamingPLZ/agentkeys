@@ -117,6 +117,24 @@ jobs:
       - run: cargo-deny --manifest-path app/Cargo.toml --config deny.toml check
       - run: cargo audit
 
+  # Headless browser checks for the main window UI (no screenshots).
+  ui:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: 22
+      - name: Install puppeteer-core and run UI checks
+        run: |
+          mkdir -p /tmp/ui-deps
+          npm --prefix /tmp/ui-deps install --no-save puppeteer-core
+          chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          NODE_PATH=/tmp/ui-deps/node_modules CHROMIUM="$chrome" NO_SHOTS=1 node app/ui-dev/check.js
+
   # Install scripts and packaging files.
   scripts:
     runs-on: ubuntu-24.04
@@ -124,10 +142,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck install.sh install-agentkeys.sh packaging/*.sh packaging/agentkeys/*.sh
+      - run: shellcheck install.sh install-agentkeys.sh scripts/check.sh packaging/*.sh packaging/agentkeys/*.sh
       - run: sh packaging/agentkeys/test-install.sh
       - run: ruby -c Casks/agentkeys.rb
-      - run: jq empty bucket/agentkeys.json app/tauri.conf.json
+      - run: jq empty bucket/agentkeys.json app/tauri.conf.json .claude-plugin/marketplace.json plugins/agentkeys/.claude-plugin/plugin.json
       - name: PowerShell scripts
         shell: pwsh
         run: |

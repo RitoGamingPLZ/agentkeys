@@ -78,6 +78,13 @@ jobs:
           cp target/release/agentkeys.exe target/release/agentkeys-window.exe \
             target/release/agentkeys-ask.exe LICENSE THIRD-PARTY.txt portable/
           powershell -NoProfile -Command "Compress-Archive -Path portable/* -DestinationPath ../dist/agentkeys-windows-x64-portable.zip"
+          cd ..
+          cargo build --locked --release -p agentkeys-cli
+          target/release/agentkeys-cli.exe --version
+          target/release/agentkeys-cli.exe connect shop/builder --client claude-code >/dev/null
+          mkdir cli-dist
+          cp target/release/agentkeys-cli.exe LICENSE cli-dist/
+          powershell -NoProfile -Command "Compress-Archive -Path cli-dist/* -DestinationPath dist/agentkeys-cli-windows-x64.zip"
       - name: Build (macOS, Apple chips only, ad-hoc signed)
         if: runner.os == 'macOS'
         working-directory: app
@@ -92,6 +99,15 @@ jobs:
           done
           test "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = agentkeys
           test "$(plutil -extract LSUIElement raw "$app/Contents/Info.plist")" = true
+          cd ..
+          cargo build --locked --release -p agentkeys-cli
+          test "$(lipo -archs target/release/agentkeys-cli)" = arm64
+          target/release/agentkeys-cli --version
+          target/release/agentkeys-cli connect shop/builder --client claude-code >/dev/null
+          mkdir -p cli-dist
+          cp target/release/agentkeys-cli LICENSE cli-dist/
+          tar -czf dist/agentkeys-cli-macos-arm64.tar.gz -C cli-dist agentkeys-cli LICENSE
+          rm -rf cli-dist
       - name: Build (Linux)
         if: runner.os == 'Linux'
         working-directory: app
@@ -104,6 +120,14 @@ jobs:
           cp target/release/bundle/deb/*.deb ../dist/agentkeys-linux-x64.deb
           cp target/release/bundle/appimage/*.AppImage ../dist/agentkeys-linux-x64.AppImage
           cp THIRD-PARTY.txt ../dist/
+          cd ..
+          cargo build --locked --release -p agentkeys-cli
+          target/release/agentkeys-cli --version
+          target/release/agentkeys-cli connect shop/builder --client claude-code >/dev/null
+          mkdir -p cli-dist
+          cp target/release/agentkeys-cli LICENSE cli-dist/
+          tar -czf dist/agentkeys-cli-linux-x64.tar.gz -C cli-dist agentkeys-cli LICENSE
+          rm -rf cli-dist
 
       # From here on the files a person downloads are installed and started,
       # on this throwaway runner.
@@ -191,7 +215,7 @@ jobs:
           cd dist
           sha256sum agentkeys-* install-agentkeys.* THIRD-PARTY.txt >SHA256SUMS
           cat SHA256SUMS
-          test "$(wc -l <SHA256SUMS)" -eq 8
+          test "$(wc -l <SHA256SUMS)" -eq 11
       # GitHub offers attestations for private repositories to companies only.
       - if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
