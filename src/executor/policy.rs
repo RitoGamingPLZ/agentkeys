@@ -103,7 +103,13 @@ pub fn check_request(preset: &Preset, req: &Request) -> Result<()> {
         } => {
             super::http::validated_url(preset, &method.to_uppercase(), path)?;
             super::http::check_query_and_body_keys(query, body)?;
-            super::http::check_auth_query_name(preset, query)
+            super::http::check_auth_query_name(preset, query)?;
+            mcp_warden_core::headers::check_static_headers(&preset.headers, preset.auth.as_ref())
+                .map_err(|e| WardenError::Validation(format!("preset '{}': {e}", preset.name)))?;
+            match body {
+                Some(body) if preset.form => super::form::fields(preset, body).map(drop),
+                _ => Ok(()),
+            }
         }
         #[cfg(feature = "remote")]
         Request::Ssh { command } => super::ssh::validate_command(preset, command),

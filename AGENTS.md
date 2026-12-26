@@ -35,7 +35,7 @@ Run everything at once with:
 
 ```sh
 sh scripts/check.sh            # Rust fmt, clippy, tests, cargo-deny, shellcheck, install tests, JSON/cask checks
-sh scripts/check.sh --ui       # Also run headless Chromium UI checks (28 checks)
+sh scripts/check.sh --ui       # Also run headless Chromium UI checks (29 checks)
 sh scripts/check.sh --smoke    # Also build release app and run linked.py, smoke.py, battle.py
 ```
 

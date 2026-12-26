@@ -116,6 +116,7 @@ enum VaultCmd {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // parsed once
 enum SecretCmd {
     /// List configured secret names and metadata (never values).
     List,
@@ -153,6 +154,19 @@ enum SecretCmd {
         /// Always ask in the app/terminal for every call, ignoring allow grants.
         #[arg(long)]
         always_ask: bool,
+        /// Fixed header sent with every request, as 'Name: value' (repeatable).
+        /// Not secret: kept and shown in clear.
+        #[arg(long = "header", value_name = "NAME: VALUE")]
+        headers: Vec<String>,
+        /// Send bodies as form data, not JSON.
+        #[arg(long)]
+        form: bool,
+        /// With --update: remove the fixed headers.
+        #[arg(long, conflicts_with = "headers")]
+        no_headers: bool,
+        /// With --update: send bodies as JSON again.
+        #[arg(long, conflicts_with = "form")]
+        no_form: bool,
         /// Update an existing secret instead of adding a new one.
         #[arg(long)]
         update: bool,
@@ -345,7 +359,13 @@ fn main() -> Result<()> {
                             Ok(false) => "MISSING",
                             Err(_) => "unknown",
                         };
-                        let ask = if s.always_ask { " always-ask" } else { "" };
+                        let mut ask = String::from(if s.always_ask { " always-ask" } else { "" });
+                        if s.form {
+                            ask.push_str(" form");
+                        }
+                        for name in s.headers.keys() {
+                            ask.push_str(&format!(" header:{name}"));
+                        }
                         println!("{}  [{}]  {}  ({}){ask}", s.name, scope, s.base_url, has);
                     }
                 }
@@ -361,10 +381,19 @@ fn main() -> Result<()> {
                     query_name,
                     paths,
                     always_ask,
+                    headers,
+                    form,
+                    no_headers,
+                    no_form,
                     update,
                 } => {
                     let send =
                         build_send(send, header_name, header_prefix, basic_user, query_name)?;
+                    let old = update
+                        .then(|| broker.book().secret(&name).cloned())
+                        .flatten();
+                    let (headers, form) =
+                        sent_settings(old.as_ref(), &headers, form, no_headers, no_form)?;
                     let entry = SecretEntry {
                         name: name.clone(),
                         description,
@@ -373,6 +402,8 @@ fn main() -> Result<()> {
                         paths,
                         always_ask,
                         send,
+                        headers,
+                        form,
                     };
                     let value = if update {
                         if prompt::confirm("Replace the stored secret value too?")? {
@@ -758,6 +789,46 @@ fn build_send(
     }
 }
 
+/// The headers and form switch to save. An update keeps the stored ones
+/// unless told otherwise.
+fn sent_settings(
+    old: Option<&SecretEntry>,
+    given: &[String],
+    form: bool,
+    no_headers: bool,
+    no_form: bool,
+) -> Result<(BTreeMap<String, String>, bool)> {
+    let headers = if given.is_empty() {
+        old.filter(|_| !no_headers)
+            .map(|s| s.headers.clone())
+            .unwrap_or_default()
+    } else {
+        eprintln!(
+            "Note: header values are not encrypted and are shown in questions. \
+             Do not put secrets in them."
+        );
+        parse_headers(given)?
+    };
+    let form = form || (!no_form && old.is_some_and(|s| s.form));
+    Ok((headers, form))
+}
+
+/// `--header 'Name: value'`, each name once. What a name and a value may be
+/// is checked when the secret is saved.
+fn parse_headers(given: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut headers = BTreeMap::new();
+    for line in given {
+        let (name, value) = line
+            .split_once(':')
+            .context("--header must have the form 'Name: value'")?;
+        let name = name.trim().to_string();
+        if headers.insert(name, value.trim().to_string()).is_some() {
+            bail!("--header: each name once");
+        }
+    }
+    Ok(headers)
+}
+
 fn parse_role_id(role: &str) -> Result<(&str, &str)> {
     let (project, name) = role
         .split_once('/')
@@ -843,5 +914,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_update_keeps_headers_and_form_unless_told_otherwise() {
+        let given = |line: &str| vec![line.to_string()];
+        let (headers, form) =
+            sent_settings(None, &given(" X-A : b:c "), true, false, false).unwrap();
+        assert_eq!(headers, BTreeMap::from([("X-A".into(), "b:c".into())]));
+        let old = SecretEntry {
+            name: "s".into(),
+            description: String::new(),
+            project: None,
+            base_url: "https://api.example.com".into(),
+            paths: vec![],
+            always_ask: false,
+            form,
+            send: SendAs::Bearer,
+            headers,
+        };
+        let kept = sent_settings(Some(&old), &[], false, false, false).unwrap();
+        assert_eq!(kept, (old.headers.clone(), true));
+        let cleared = sent_settings(Some(&old), &[], false, true, true).unwrap();
+        assert_eq!(cleared, (BTreeMap::new(), false));
+        assert!(sent_settings(None, &given("no colon"), false, false, false).is_err());
+        let twice = ["a: 1".to_string(), "a: 2".to_string()];
+        assert!(sent_settings(None, &twice, false, false, false).is_err());
     }
 }

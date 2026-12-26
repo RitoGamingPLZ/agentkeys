@@ -256,7 +256,7 @@ group("the main flow", "s=new", {}, async (page) => {
   });
   await check("add secret", async () => {
     await click(page, "Add secret");
-    await page.select("#panel select", "2");
+    await page.select("#panel select", "3");
     await type(page, "Secret value", "ghp_test_value");
     await click(page, "Save", "#panel");
     assert.equal((await db(page)).secrets[0].base_url, "https://api.github.com");
@@ -393,6 +393,20 @@ group("the main flow", "s=new", {}, async (page) => {
 
 single("a secret without a value says so in the list, also with no description", "s=filled", {}, async (page) => {
   assert.match(await text(page, "#view"), /linear[\s\S]*Enter value again/);
+});
+
+single("headers and form data: a preset sets them, an edit keeps them", "s=filled", {}, async (page) => {
+  await click(page, "Add secret");
+  await page.select("#panel select", "0");
+  await type(page, "Secret value", "sk-test");
+  await click(page, "Save", "#panel");
+  const saved = async (name) => (await db(page)).secrets.find((s) => s.name === name);
+  assert.deepEqual((await saved("anthropic")).headers, { "anthropic-version": "2026-10-21" });
+  assert.equal((await saved("anthropic")).form, false);
+  await page.click('[data-key="secret:anthropic"]');
+  await settle(page);
+  await click(page, "Save", "#panel");
+  assert.deepEqual((await saved("anthropic")).headers, { "anthropic-version": "2026-10-21" });
 });
 
 single("access: the service is guessed, the agent's address is not filled in", "s=filled&q=access", {}, async (page) => {

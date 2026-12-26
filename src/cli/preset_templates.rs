@@ -248,6 +248,8 @@ fn http_preset(
         max_output_bytes: None,
         expose_as_tools: false,
         commands: vec![],
+        headers: Default::default(),
+        form: false,
     }
 }
 
@@ -330,6 +332,8 @@ fn ssh_deploy(c: &Choices) -> Preset {
         max_output_bytes: Some(65536),
         expose_as_tools: false,
         commands,
+        headers: Default::default(),
+        form: false,
     }
 }
 

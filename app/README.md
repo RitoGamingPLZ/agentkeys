@@ -113,6 +113,18 @@ or only changing things. Any change in the app, a lock or a pause ends it. After
 you deny, the same role cannot ask for the same secret again for 5 seconds, then
 15 seconds, 1 minute and 5 minutes.
 
+Some APIs need more than the key. Under *Advanced* a secret can have extra
+headers and send bodies as form data:
+
+| Service | How the key is sent | Also |
+|---|---|---|
+| Anthropic | header `x-api-key` | `anthropic-version: 2026-10-21` |
+| Notion | `Authorization: Bearer` | `Notion-Version: 2026-12-01` |
+| Stripe | `Authorization: Bearer` | form data |
+
+Choosing one of these services fills them in. Header values are not secret:
+they are stored in clear and shown in every question.
+
 An agent that lacks access calls `request_access`, and the app shows you what it
 needs and why. You never paste a key into a chat.
 
@@ -191,9 +203,8 @@ Closing the window leaves only the small background core and its tray icon.
 
 ## Limits of this version
 
-- It covers API calls with JSON data. `git push`, `gh` and other command line
-  tools do not go through it yet. Neither do APIs that need form data (Stripe
-  changes) or an extra header (Anthropic, Notion).
+- It covers API calls with JSON or form data. `git push`, `gh` and other
+  command line tools do not go through it yet.
 - Keys that your own app needs to run (`.env`) are not its job.
 - One role can have 20 agent sessions and 5 waiting questions at a time.
 - An API's answer larger than 1 MB is left out whole, and the agent is told to

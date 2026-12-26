@@ -393,6 +393,9 @@ async fn probe_http(
     // The credential, if the preset has one; put on the request and turned
     // into scrub forms the way proxy_http does.
     let mut req = client.get(&url);
+    for (name, value) in &p.headers {
+        req = req.header(name, value);
+    }
     let forms = match &p.auth {
         Some(_) => match crate::executor::auth::load(kc, p) {
             Ok(mut credential) => {

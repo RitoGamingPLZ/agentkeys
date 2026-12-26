@@ -11,6 +11,7 @@ pub mod auth;
 pub mod credential_echo;
 #[cfg(feature = "remote")]
 pub mod db;
+pub(crate) mod form;
 pub mod http;
 #[cfg(feature = "remote")]
 pub mod known_hosts;
@@ -784,6 +785,8 @@ mod tests {
             max_output_bytes: None,
             expose_as_tools: false,
             commands: vec![],
+            headers: Default::default(),
+            form: false,
         }
     }
 

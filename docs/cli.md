@@ -63,7 +63,7 @@ agentkeys-cli serve
 | `vault accept-outside-change` | Accept external edits to `agentkeys.toml` and rotate all role tokens. |
 | `vault reset --yes` | Delete all stored key values and clear the password (keeps roles and settings). |
 | `secret list` | Unlock and list secret names, scopes, base URLs, and whether a value is stored. |
-| `secret add <name> --url <https://...> [...]` | Add (or `--update`) a secret. Supports `--send bearer\|header\|basic\|query`, `--path`, and `--always-ask`. |
+| `secret add <name> --url <https://...> [...]` | Add (or `--update`) a secret. Supports `--send bearer\|header\|basic\|query`, `--path`, `--always-ask`, `--header 'Name: value'` (repeatable) and `--form`. |
 | `secret remove <name>` | Delete a secret and revoke it from every role. |
 | `role list` | Unlock and list roles, terminal switch state, and grants. |
 | `role add <project>/<name> [--no-terminal] [--client <c>]` | Create a role and print its one-time token and agent snippet. |
@@ -77,6 +77,36 @@ agentkeys-cli serve
 | `serve [--port 47321]` | Run the loopback MCP server headless and answer approval prompts in the terminal (`a`, `w`, `d`). Locks on Ctrl+C. |
 
 Use `--dir <PATH>` on any command to target an isolated config folder.
+
+### Extra headers and form data
+
+Some APIs need a fixed header or form data. Both belong to the secret. An agent
+cannot set headers, and still gives the body as a JSON object.
+
+```sh
+# Anthropic: its own key header and a version header
+agentkeys-cli secret add anthropic --url https://api.anthropic.com \
+  --send header --header-name x-api-key --header 'anthropic-version: 2026-10-21'
+
+# Notion
+agentkeys-cli secret add notion --url https://api.notion.com \
+  --header 'Notion-Version: 2026-12-01'
+
+# Stripe: bodies go out as form data, `{"items":[{"price":"p"}]}` as `items[0][price]=p`
+agentkeys-cli secret add stripe --url https://api.stripe.com --form
+```
+
+Header values are **not encrypted**. They are kept in the settings file and
+shown in every question, so never put a secret in one. At most 10 headers of
+1024 bytes each. Headers that could change where a request goes, how it is sent
+or which key it carries (`Host`, `Authorization`, `Cookie`, `Content-Type`,
+`X-Forwarded-*` and others) are refused.
+
+With `--form` a body must be an object. `null`, empty lists and objects inside
+it, and field names with `[` or `]` are refused.
+
+`--update` keeps the headers and form setting unless you give new ones.
+`--no-headers` and `--no-form` remove them.
 
 ## Locking with the desktop app
 

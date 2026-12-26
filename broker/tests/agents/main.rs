@@ -2,6 +2,7 @@
 
 mod access;
 mod common;
+mod http;
 mod questions;
 mod settings;
 mod terminal;
