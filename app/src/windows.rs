@@ -33,22 +33,24 @@ pub fn open_main(app: &AppHandle) {
     });
 }
 
-/// Show each new question, and put the window away when none is left.
+/// Show the window for each question that wants it, and put it away when
+/// none does. A question the agent's terminal is asking does not want it
+/// until the terminal turns out unable to answer.
 pub async fn follow_questions(app: AppHandle, broker: Arc<Broker>) {
     let mut changed = broker.approvals.subscribe();
-    let mut newest = 0;
+    // What the window was last shown for.
+    let mut shown: Vec<(u64, u32)> = Vec::new();
     loop {
-        let open = broker.approvals.list();
+        let wanted = broker.approvals.popups();
         crate::sync_tray(&app);
         let _ = app.emit(CHANGED, ());
-        let last = open.iter().map(|p| p.id).max().unwrap_or(0);
-        if last > newest {
+        if wanted.iter().any(|w| !shown.contains(w)) {
             // If it could not be shown, the next change tries again; the
             // main window lists the question either way.
             if show_ask(&app) {
-                newest = last;
+                shown = wanted;
             }
-        } else if open.is_empty()
+        } else if wanted.is_empty()
             && let Some(w) = app.get_webview_window(ASK)
         {
             let _ = w.hide();
@@ -57,7 +59,7 @@ pub async fn follow_questions(app: AppHandle, broker: Arc<Broker>) {
             Ok(Ok(())) => {}
             Ok(Err(_)) => return,
             Err(_) => {
-                if broker.approvals.list().is_empty()
+                if broker.approvals.popups().is_empty()
                     && let Some(w) = app.get_webview_window(ASK)
                 {
                     let _ = w.destroy();
@@ -80,7 +82,7 @@ fn show_ask(app: &AppHandle) -> bool {
         }
         None => WebviewWindowBuilder::new(app, ASK, WebviewUrl::App("ask.html".into()))
             .title("agentkeys: an agent asks")
-            .inner_size(460.0, 400.0)
+            .inner_size(460.0, 480.0)
             .resizable(false)
             .maximizable(false)
             .minimizable(false)

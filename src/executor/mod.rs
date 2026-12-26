@@ -566,6 +566,12 @@ impl ActionExecutor {
         Err(err)
     }
 
+    /// Forget every approval window, so the next call is asked again. For
+    /// programs that embed this executor and can be locked.
+    pub async fn end_approval_windows(&self) {
+        self.approval_windows.lock().await.clear();
+    }
+
     /// The most characters of a summary that any prompt this executor may
     /// show displays: the primary transport's budget, or the fallback's if
     /// it is smaller, since either may end up asking.

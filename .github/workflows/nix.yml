@@ -1,3 +1,5 @@
+# agentkeys fork: builds mcp-warden's Nix package, which this fork does not
+# publish. Disabled outside upstream; kept so upstream merges stay easy.
 name: nix
 # `nix build` compiles the whole dependency tree, so it runs only when the
 # flake or the dependencies change, and on demand.
@@ -14,6 +16,8 @@ permissions:
 
 jobs:
   build:
+    # agentkeys fork: only upstream publishes mcp-warden.
+    if: github.repository == 'ermoluk/mcp-warden'
     strategy:
       fail-fast: false
       matrix:

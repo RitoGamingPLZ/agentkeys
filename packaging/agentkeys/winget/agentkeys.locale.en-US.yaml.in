@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: @OWNER@.agentkeys
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: @OWNER@
+PublisherUrl: https://github.com/@OWNER@
+PackageName: agentkeys
+PackageUrl: https://github.com/@REPO@
+License: Apache-2.0
+LicenseUrl: https://github.com/@REPO@/blob/main/LICENSE
+ShortDescription: Decide which AI agent may use which of your API keys
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

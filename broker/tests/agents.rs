@@ -1,17 +1,37 @@
 //! Agents as they really connect: MCP over HTTP to a running server.
 
-use agentkeys_broker::{Answer, Broker, Grant, Level, PendingKind, SecretEntry, SendAs, server};
+use agentkeys_broker::{
+    Answer, Broker, Grant, Kdf, Level, PendingKind, SecretEntry, SendAs, VaultState, server,
+};
+use mcp_warden_core::error::{Result, WardenError};
 use mcp_warden_core::keychain::KeychainStore;
 use mcp_warden_core::keychain::memory::InMemoryKeychain;
 use mcp_warden_core::secret::Secret;
+use mcp_warden_core::stamp::{self, Scope};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const KEY: &str = "sk-very-secret-value";
+const PASSWORD: &str = "correct horse battery";
+/// Argon2id as cheap as it goes: the real cost would take minutes here.
+const CHEAP: Kdf = Kdf {
+    memory_kib: 8,
+    passes: 1,
+    lanes: 1,
+};
+
+fn password(p: &str) -> Secret {
+    Secret::new(p.into())
+}
+
+fn open(dir: &std::path::Path, kc: &Arc<InMemoryKeychain>) -> Broker {
+    Broker::open_with(dir, kc.clone(), CHEAP).unwrap()
+}
 
 struct World {
     broker: Arc<Broker>,
@@ -58,7 +78,8 @@ async fn world() -> World {
     }
     let dir = tempfile::tempdir().unwrap();
     let kc = Arc::new(InMemoryKeychain::new());
-    let broker = Arc::new(Broker::open(dir.path(), kc.clone()).unwrap());
+    let broker = Arc::new(open(dir.path(), &kc));
+    broker.create_vault(&password(PASSWORD)).unwrap();
     for s in [
         secret("github", None, &api.uri()),
         secret("shop-pay", Some("shop"), &api.uri()),
@@ -89,6 +110,10 @@ struct Agent {
 
 impl Agent {
     async fn connect(w: &World, token: &str) -> Self {
+        Self::connect_with(w, token, json!({})).await
+    }
+
+    async fn connect_with(w: &World, token: &str, capabilities: Value) -> Self {
         let mut agent = Self {
             http: reqwest::Client::new(),
             url: w.url.clone(),
@@ -98,7 +123,7 @@ impl Agent {
         let r = agent
             .post(
                 json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-                "protocolVersion": "2025-06-18", "capabilities": {},
+                "protocolVersion": "2025-06-18", "capabilities": capabilities,
                 "clientInfo": { "name": "claude-code", "version": "9.9" } } }),
             )
             .await;
@@ -167,6 +192,11 @@ impl Agent {
 
 fn status(answer: &Value) -> Option<u64> {
     answer["result"]["structuredContent"]["status"].as_u64()
+}
+
+/// The credential-store entry of a secret's value.
+fn entry(w: &World, secret: &str) -> String {
+    w.broker.book().secret(secret).unwrap().keychain_name()
 }
 
 /// Wait for a question and return its id and what it asks.
@@ -339,7 +369,7 @@ async fn changes_hold_for_open_sessions_at_once() {
     w.broker.set_paused(true).unwrap();
     assert!(agent.http("github", "GET").await["error"].is_object());
     // A restart does not end a pause.
-    let restarted = Broker::open(w.dir.path(), w.kc.clone()).unwrap();
+    let restarted = Broker::open_with(w.dir.path(), w.kc.clone(), CHEAP).unwrap();
     assert!(restarted.paused());
     w.broker.set_paused(false).unwrap();
     assert_eq!(status(&agent.http("github", "GET").await), Some(200));
@@ -508,14 +538,15 @@ async fn an_edit_outside_the_app_stops_everything_until_accepted() {
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(!saved.contains(KEY) && !saved.contains(&token));
 
-    let again = Broker::open(w.dir.path(), w.kc.clone()).unwrap();
+    let again = Broker::open_with(w.dir.path(), w.kc.clone(), CHEAP).unwrap();
     assert!(!again.changed_outside());
     assert_eq!(again.presets("shop/builder").unwrap().len(), 1);
 
     std::fs::write(&file, saved.replace("\"ask\"", "\"allow\"")).unwrap();
-    let again = Broker::open(w.dir.path(), w.kc.clone()).unwrap();
+    let again = Broker::open_with(w.dir.path(), w.kc.clone(), CHEAP).unwrap();
     assert!(again.changed_outside());
     assert!(again.presets("shop/builder").unwrap().is_empty());
+    again.unlock(&password(PASSWORD)).unwrap();
     assert!(again.delete_role("shop/builder").is_err());
     again.accept_outside_change().unwrap();
     assert_eq!(again.presets("shop/builder").unwrap().len(), 1);
@@ -523,12 +554,12 @@ async fn an_edit_outside_the_app_stops_everything_until_accepted() {
     // A deleted file is not a fresh start either; a broken one is an error.
     std::fs::remove_file(&file).unwrap();
     assert!(
-        Broker::open(w.dir.path(), w.kc.clone())
+        Broker::open_with(w.dir.path(), w.kc.clone(), CHEAP)
             .unwrap()
             .changed_outside()
     );
     std::fs::write(&file, "not toml").unwrap();
-    assert!(Broker::open(w.dir.path(), w.kc.clone()).is_err());
+    assert!(Broker::open_with(w.dir.path(), w.kc.clone(), CHEAP).is_err());
 }
 
 #[tokio::test]
@@ -542,11 +573,17 @@ async fn a_refused_change_leaves_everything_as_it_was() {
             .save_secret(plain.clone(), value("new"), false)
             .is_err()
     );
-    let stored = w.kc.get("secret/github").unwrap().unwrap();
+    let stored = w
+        .broker
+        .keychain()
+        .get(&entry(&w, "github"))
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.expose(), KEY);
     plain.name = "fresh".into();
     assert!(w.broker.save_secret(plain, value("new"), true).is_err());
-    assert!(w.kc.get("secret/fresh").unwrap().is_none());
+    let unsaved = secret("fresh", None, "http://api.example.com").keychain_name();
+    assert!(w.kc.get(&unsaved).unwrap().is_none());
 
     let ok = "https://api.example.com";
     assert!(
@@ -571,6 +608,812 @@ async fn a_refused_change_leaves_everything_as_it_was() {
     );
     assert_eq!(w.broker.book().secret.len(), 2);
 
+    let stored = entry(&w, "github");
     w.broker.delete_secret("github").unwrap();
-    assert!(w.kc.get("secret/github").unwrap().is_none());
+    assert!(w.kc.get(&stored).unwrap().is_none());
+}
+
+// ---- the password ----
+
+/// A builder that may read on its own and must ask to change things.
+fn builder(w: &World) -> String {
+    w.broker
+        .add_role(
+            "shop",
+            "builder",
+            grants(&[("github", Level::Allow, Level::Ask)]),
+        )
+        .unwrap()
+}
+
+fn call(agent: &Agent, method: &'static str) -> tokio::task::JoinHandle<Value> {
+    let agent = agent.clone();
+    let preset = if method == "GET" {
+        "github.read"
+    } else {
+        "github.write"
+    };
+    tokio::spawn(async move { agent.http(preset, method).await })
+}
+
+async fn sent(w: &World) -> usize {
+    w.api.received_requests().await.unwrap().len()
+}
+
+async fn until(what: &str, ready: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never: {what}");
+}
+
+#[tokio::test]
+async fn a_wrong_password_opens_nothing() {
+    let w = world().await;
+    let err = w.broker.create_vault(&password(PASSWORD)).unwrap_err();
+    assert!(err.to_string().contains("already set"), "{err}");
+    w.broker.lock();
+    assert_eq!(w.broker.vault_state(), VaultState::Locked);
+    let err = w.broker.unlock(&password("not the password")).unwrap_err();
+    assert_eq!(err.to_string(), "validation error: Wrong password");
+    assert_eq!(w.broker.vault_state(), VaultState::Locked);
+    assert!(w.broker.keychain().get(&entry(&w, "github")).is_err());
+    w.broker.unlock(&password(PASSWORD)).unwrap();
+    assert_eq!(w.broker.vault_state(), VaultState::Unlocked);
+
+    // A new vault wants a password of some length.
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = open(dir.path(), &Arc::new(InMemoryKeychain::new()));
+    assert_eq!(fresh.vault_state(), VaultState::New);
+    assert!(fresh.create_vault(&password("too short")).is_err());
+    assert_eq!(fresh.vault_state(), VaultState::New);
+    assert!(fresh.unlock(&password(PASSWORD)).is_err());
+}
+
+#[tokio::test]
+async fn values_are_encrypted_at_rest() {
+    let w = world().await;
+    for entry in [&entry(&w, "github"), &entry(&w, "shop-pay"), "vault/key"] {
+        let raw = w.kc.get(entry).unwrap().unwrap();
+        assert!(!raw.expose().contains(KEY), "{entry}");
+        assert!(!raw.expose().contains(PASSWORD), "{entry}");
+    }
+    let value = w
+        .broker
+        .keychain()
+        .get(&entry(&w, "github"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.expose(), KEY);
+}
+
+#[tokio::test]
+async fn nothing_is_changed_or_shown_while_locked() {
+    let w = world().await;
+    builder(&w);
+    w.broker.lock();
+    let b = &w.broker;
+    let new = secret("more", None, "https://api.example.com");
+    let refused = [
+        b.save_secret(new, Some(password("v")), true),
+        b.delete_secret("github"),
+        b.add_role("shop", "other", BTreeMap::new()).map(drop),
+        b.set_grants("shop/builder", BTreeMap::new()),
+        b.new_role_token("shop/builder").map(drop),
+        b.delete_role("shop/builder"),
+        b.set_role_terminal("shop/builder", false),
+        b.set_unlock_minutes(60),
+        b.accept_outside_change(),
+        b.change_password(&password(PASSWORD), &password("another password")),
+        b.recent_activity(1).map(drop),
+    ];
+    for result in refused {
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("Unlock agentkeys first"), "{err}");
+    }
+    // Stopping the agents is always possible; letting them on again is not.
+    b.set_paused(true).unwrap();
+    assert!(b.set_paused(false).is_err());
+}
+
+#[tokio::test]
+async fn an_unlock_ends_after_its_time() {
+    let w = world().await;
+    let token = builder(&w);
+    let agent = Agent::connect(&w, &token).await;
+    tokio::spawn(w.broker.clone().watch_expiry());
+    w.broker.lock();
+    w.broker
+        .unlock_for(&password(PASSWORD), Duration::from_secs(2))
+        .unwrap();
+    assert!(w.broker.unlocked_until().is_some());
+    let waiting = call(&agent, "POST");
+    question(&w).await;
+    // The open question is denied at the deadline, without anyone looking.
+    assert!(waiting.await.unwrap()["error"].is_object());
+    assert_eq!(w.broker.vault_state(), VaultState::Locked);
+    assert!(w.broker.unlocked_until().is_none());
+    assert_eq!(sent(&w).await, 0);
+}
+
+#[tokio::test]
+async fn how_long_an_unlock_lasts_is_saved() {
+    let w = world().await;
+    assert_eq!(w.broker.unlock_minutes(), 1440);
+    assert!(w.broker.set_unlock_minutes(30).is_err());
+    w.broker.set_unlock_minutes(60).unwrap();
+    let left = w.broker.unlocked_until().unwrap() - chrono::Utc::now();
+    assert!((58..=60).contains(&left.num_minutes()), "{left}");
+    let again = open(w.dir.path(), &w.kc);
+    assert_eq!(again.unlock_minutes(), 60);
+    assert!(!again.changed_outside());
+    assert_eq!(again.vault_state(), VaultState::Locked, "a restart locks");
+}
+
+#[tokio::test]
+async fn locking_denies_what_is_open_and_ends_approval_windows() {
+    let w = world().await;
+    let token = builder(&w);
+    let agent = Agent::connect(&w, &token).await;
+    let allowed = call(&agent, "POST");
+    let (id, _) = question(&w).await;
+    assert!(w.broker.answer(id, Answer::Window).unwrap());
+    assert_eq!(status(&allowed.await.unwrap()), Some(200));
+
+    w.broker.lock();
+    w.broker.unlock(&password(PASSWORD)).unwrap();
+    let asked_again = call(&agent, "POST");
+    let (_, kind) = question(&w).await;
+    assert!(matches!(kind, PendingKind::Call { .. }), "{kind:?}");
+    w.broker.lock();
+    assert!(w.broker.approvals.list().is_empty());
+    assert!(asked_again.await.unwrap()["error"].is_object());
+    assert_eq!(sent(&w).await, 1);
+}
+
+#[tokio::test]
+async fn a_call_while_locked_waits_for_the_password() {
+    let w = world().await;
+    let token = builder(&w);
+    let agent = Agent::connect(&w, &token).await;
+    let other = Agent::connect(&w, &token).await;
+    w.broker.lock();
+    assert_eq!(agent.presets().await.len(), 2, "listing needs no password");
+    // Asking for something it may not have does not ask for the password.
+    assert!(agent.http("shop-pay", "GET").await["error"].is_object());
+    assert!(w.broker.approvals.list().is_empty());
+
+    let reads = [call(&agent, "GET"), call(&other, "GET")];
+    let (id, kind) = question(&w).await;
+    assert!(matches!(kind, PendingKind::Unlock { .. }), "{kind:?}");
+    assert_eq!(w.broker.approvals.popups().len(), 1);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(w.broker.approvals.list().len(), 1, "one question for both");
+    assert!(
+        !w.broker.answer(id, Answer::Once).unwrap(),
+        "only the password"
+    );
+    assert_eq!(sent(&w).await, 0);
+    w.broker.unlock(&password(PASSWORD)).unwrap();
+    for read in reads {
+        assert_eq!(status(&read.await.unwrap()), Some(200));
+    }
+    assert!(w.broker.approvals.list().is_empty());
+
+    // The normal checks follow: a change is still asked.
+    w.broker.lock();
+    let change = call(&agent, "POST");
+    question(&w).await;
+    w.broker.unlock(&password(PASSWORD)).unwrap();
+    until("the question about the call", || {
+        matches!(
+            w.broker.approvals.list().first().map(|p| &p.kind),
+            Some(PendingKind::Call { .. })
+        )
+    })
+    .await;
+    let (id, _) = question(&w).await;
+    w.broker.answer(id, Answer::Once).unwrap();
+    assert_eq!(status(&change.await.unwrap()), Some(200));
+
+    // Dismissed: the call fails and nothing is sent.
+    w.broker.lock();
+    let read = call(&agent, "GET");
+    let (id, _) = question(&w).await;
+    assert!(w.broker.answer(id, Answer::Deny).unwrap());
+    let answer = read.await.unwrap();
+    assert!(answer.to_string().contains("locked"), "{answer}");
+    assert_eq!(sent(&w).await, 3);
+
+    // Paused refuses at once.
+    w.broker.set_paused(true).unwrap();
+    assert!(agent.http("github.read", "GET").await["error"].is_object());
+    assert!(w.broker.approvals.list().is_empty());
+}
+
+#[tokio::test]
+async fn a_reset_deletes_the_values_and_keeps_the_settings() {
+    let w = world().await;
+    let token = builder(&w);
+    let long = "j".repeat(4000);
+    w.broker
+        .save_secret(
+            secret("github", None, &w.api.uri()),
+            Some(password(&long)),
+            false,
+        )
+        .unwrap();
+    w.broker.lock();
+    w.broker.reset_vault().unwrap();
+    assert_eq!(w.broker.vault_state(), VaultState::New);
+    for entry in [&entry(&w, "github"), &entry(&w, "shop-pay"), "vault/key"] {
+        assert!(w.kc.get(entry).unwrap().is_none(), "{entry}");
+    }
+    assert_eq!(w.broker.book().secret.len(), 2);
+    assert_eq!(w.broker.book().role.len(), 1);
+    let has = |w: &World, name: &str| w.broker.has_value(w.broker.book().secret(name).unwrap());
+    assert!(!has(&w, "github") && !has(&w, "shop-pay"));
+
+    let agent = Agent::connect(&w, &token).await;
+    let answer = agent.http("github.read", "GET").await;
+    assert!(answer.to_string().contains("password"), "{answer}");
+
+    w.broker.create_vault(&password("a new password")).unwrap();
+    // One value entered again, the other still missing.
+    w.broker
+        .save_secret(
+            secret("github", None, &w.api.uri()),
+            Some(password(KEY)),
+            false,
+        )
+        .unwrap();
+    assert_eq!(status(&agent.http("github.read", "GET").await), Some(200));
+    assert!(has(&w, "github") && !has(&w, "shop-pay"));
+    assert!(
+        w.broker
+            .keychain()
+            .get(&entry(&w, "shop-pay"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_new_password_keeps_the_values() {
+    let w = world().await;
+    let raw = |w: &World| {
+        let v = w.kc.get(&entry(w, "github")).unwrap().unwrap();
+        v.expose().to_string()
+    };
+    let before = raw(&w);
+    let new = password("another password");
+    assert!(
+        w.broker
+            .change_password(&password("not the password"), &new)
+            .is_err()
+    );
+    assert!(
+        w.broker
+            .change_password(&password(PASSWORD), &password("short"))
+            .is_err()
+    );
+    w.broker.change_password(&password(PASSWORD), &new).unwrap();
+    assert_eq!(raw(&w), before, "only the key is wrapped again");
+    w.broker.lock();
+    assert!(w.broker.unlock(&password(PASSWORD)).is_err());
+    w.broker.unlock(&new).unwrap();
+    let value = w
+        .broker
+        .keychain()
+        .get(&entry(&w, "github"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.expose(), KEY);
+}
+
+// ---- answering in the terminal ----
+
+/// The event stream of one request.
+struct Stream {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+impl Stream {
+    fn new(response: reqwest::Response) -> Self {
+        Self {
+            response,
+            buffer: String::new(),
+        }
+    }
+
+    async fn next(&mut self) -> Value {
+        loop {
+            while let Some(end) = self.buffer.find('\n') {
+                let line: String = self.buffer.drain(..=end).collect();
+                if let Some(data) = line.strip_prefix("data:")
+                    && let Ok(message) = serde_json::from_str::<Value>(data.trim())
+                {
+                    return message;
+                }
+            }
+            let chunk = tokio::time::timeout(Duration::from_secs(10), self.response.chunk())
+                .await
+                .expect("nothing came on the stream")
+                .unwrap()
+                .expect("the stream ended");
+            self.buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    }
+}
+
+async fn terminal_agent(w: &World, token: &str) -> Agent {
+    Agent::connect_with(w, token, json!({ "elicitation": {} })).await
+}
+
+async fn start_call(agent: &Agent, args: Value) -> Stream {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": { "name": "proxy_http", "arguments": args } });
+    Stream::new(agent.post(body).await)
+}
+
+fn post_args() -> Value {
+    json!({ "preset_name": "github.write", "method": "POST", "path": "/user" })
+}
+
+async fn reply(agent: &Agent, request: &Value, action: &str) {
+    let r = agent
+        .post(json!({ "jsonrpc": "2.0", "id": request["id"], "result": { "action": action } }))
+        .await;
+    assert!(r.status().is_success(), "{}", r.status());
+}
+
+fn in_terminal(kind: &PendingKind) -> bool {
+    matches!(
+        kind,
+        PendingKind::Call {
+            in_terminal: true,
+            ..
+        }
+    )
+}
+
+#[tokio::test]
+async fn the_terminal_can_allow_and_deny() {
+    let w = world().await;
+    let token = builder(&w);
+    let agent = terminal_agent(&w, &token).await;
+
+    let mut stream = start_call(&agent, post_args()).await;
+    let asked = stream.next().await;
+    assert_eq!(asked["method"], "elicitation/create", "{asked}");
+    let schema = &asked["params"]["requestedSchema"];
+    assert_eq!(
+        schema,
+        &json!({ "type": "object", "properties": {} }),
+        "no fields"
+    );
+    let message = asked["params"]["message"].as_str().unwrap();
+    for part in ["shop/builder", "\"github\"", "POST", &w.api.uri(), "/user"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(!message.contains(KEY));
+    // Listed in the app, without a window of its own.
+    let (_, kind) = question(&w).await;
+    assert!(in_terminal(&kind), "{kind:?}");
+    assert!(w.broker.approvals.popups().is_empty());
+    reply(&agent, &asked, "accept").await;
+    assert_eq!(status(&stream.next().await), Some(200));
+    assert!(w.broker.approvals.list().is_empty());
+
+    let mut stream = start_call(&agent, post_args()).await;
+    let asked = stream.next().await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    reply(&agent, &asked, "decline").await;
+    let answer = stream.next().await;
+    assert!(answer.to_string().contains("approval denied"), "{answer}");
+    assert_eq!(sent(&w).await, 1);
+}
+
+#[tokio::test]
+async fn an_answer_no_person_gave_leaves_the_question_to_the_app() {
+    let w = world().await;
+    let token = builder(&w);
+    let agent = terminal_agent(&w, &token).await;
+    // Declined at once, cancelled, and an error.
+    for answer in [
+        json!({ "result": { "action": "decline" } }),
+        json!({ "result": { "action": "cancel" } }),
+        json!({ "error": { "code": -32603, "message": "no screen" } }),
+    ] {
+        let mut stream = start_call(&agent, post_args()).await;
+        let asked = stream.next().await;
+        let mut body = answer.clone();
+        body["jsonrpc"] = json!("2.0");
+        body["id"] = asked["id"].clone();
+        assert!(agent.post(body).await.status().is_success());
+        until("the window takes over", || {
+            !w.broker.approvals.popups().is_empty()
+        })
+        .await;
+        let (id, kind) = question(&w).await;
+        assert!(!in_terminal(&kind), "{answer}: {kind:?}");
+        w.broker.answer(id, Answer::Once).unwrap();
+        assert_eq!(status(&stream.next().await), Some(200), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn some_questions_are_for_the_app_alone() {
+    let w = world().await;
+    let token = builder(&w);
+    let asks_in_app_only = async |agent: &Agent, why: &str| {
+        let mut stream = start_call(agent, post_args()).await;
+        let (id, kind) = question(&w).await;
+        assert!(!in_terminal(&kind), "{why}: {kind:?}");
+        assert_eq!(w.broker.approvals.popups().len(), 1, "{why}");
+        w.broker.answer(id, Answer::Once).unwrap();
+        // The first thing on the stream is the answer: nothing was asked.
+        assert_eq!(status(&stream.next().await), Some(200), "{why}");
+    };
+
+    let without = Agent::connect(&w, &token).await;
+    asks_in_app_only(&without, "no capability").await;
+    let url_only = Agent::connect_with(&w, &token, json!({ "elicitation": { "url": {} } })).await;
+    asks_in_app_only(&url_only, "no forms").await;
+
+    let agent = terminal_agent(&w, &token).await;
+    w.broker.set_role_terminal("shop/builder", false).unwrap();
+    asks_in_app_only(&agent, "switched off").await;
+    w.broker.set_role_terminal("shop/builder", true).unwrap();
+
+    let mut careful = secret("github", None, &w.api.uri());
+    careful.always_ask = true;
+    w.broker.save_secret(careful, None, false).unwrap();
+    asks_in_app_only(&agent, "always_ask").await;
+}
+
+#[tokio::test]
+async fn the_first_answer_wins_and_takes_the_other_question_away() {
+    let w = world().await;
+    let token = builder(&w);
+    let agent = terminal_agent(&w, &token).await;
+    let listen = agent
+        .http
+        .get(&agent.url)
+        .bearer_auth(&agent.token)
+        .header("accept", "text/event-stream")
+        .header("mcp-session-id", &agent.session)
+        .header("mcp-protocol-version", "2025-06-18")
+        .send()
+        .await
+        .unwrap();
+    let mut listen = Stream::new(listen);
+
+    let mut stream = start_call(&agent, post_args()).await;
+    let asked = stream.next().await;
+    let (id, _) = question(&w).await;
+    assert!(w.broker.answer(id, Answer::Deny).unwrap());
+    let answer = stream.next().await;
+    assert!(answer.to_string().contains("approval denied"), "{answer}");
+    let cancelled = listen.next().await;
+    assert_eq!(
+        cancelled["method"], "notifications/cancelled",
+        "{cancelled}"
+    );
+    assert_eq!(cancelled["params"]["requestId"], asked["id"]);
+    // Too late: the terminal's yes runs nothing.
+    reply(&agent, &asked, "accept").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(sent(&w).await, 0);
+}
+
+#[tokio::test]
+async fn the_question_shows_the_data_and_the_log_does_not() {
+    let w = world().await;
+    let token = builder(&w);
+    let agent = terminal_agent(&w, &token).await;
+    let args = json!({
+        "preset_name": "github.write", "method": "POST", "path": "/user",
+        "query": { "q": "query-marker-7f3a" },
+        "body": { "note": "body-marker-91c2\u{202E}" },
+    });
+    let mut stream = start_call(&agent, args).await;
+    let asked = stream.next().await;
+    let message = asked["params"]["message"].as_str().unwrap();
+    assert!(message.contains("query-marker-7f3a"), "{message}");
+    assert!(message.contains("body-marker-91c2\\u{202E}"), "{message}");
+    let (id, kind) = question(&w).await;
+    let PendingKind::Call {
+        data,
+        data_cut,
+        summary,
+        ..
+    } = kind
+    else {
+        panic!("{kind:?}")
+    };
+    let data = data.unwrap();
+    assert!(data.contains("query-marker-7f3a") && data.contains("body-marker-91c2"));
+    assert!(!data.contains(KEY) && !data_cut);
+    assert!(!summary.contains("marker"), "{summary}");
+    w.broker.answer(id, Answer::Once).unwrap();
+    assert_eq!(status(&stream.next().await), Some(200));
+
+    let log = serde_json::to_string(&w.broker.recent_activity(50).unwrap()).unwrap();
+    assert!(!log.contains("marker"), "{log}");
+    // Nor anywhere else in its files.
+    for file in std::fs::read_dir(w.dir.path()).unwrap() {
+        let path = file.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("marker"), "{}", path.display());
+    }
+}
+
+#[tokio::test]
+async fn the_terminal_is_asked_only_when_it_shows_everything() {
+    let w = world().await;
+    let token = builder(&w);
+    let agent = terminal_agent(&w, &token).await;
+    let with_pad = |n: usize| {
+        let mut args = post_args();
+        args["body"] = json!({ "pad": "x".repeat(n) });
+        args
+    };
+    // Too much for the terminal, all of it in the window.
+    let mut stream = start_call(&agent, with_pad(1000)).await;
+    let (id, kind) = question(&w).await;
+    assert!(!in_terminal(&kind), "{kind:?}");
+    assert_eq!(w.broker.approvals.popups().len(), 1);
+    let PendingKind::Call {
+        data,
+        data_cut,
+        window_seconds,
+        ..
+    } = kind
+    else {
+        panic!("{kind:?}")
+    };
+    assert!(!data_cut && data.unwrap().contains(&"x".repeat(1000)));
+    assert!(window_seconds.is_some());
+    w.broker.answer(id, Answer::Once).unwrap();
+    assert_eq!(status(&stream.next().await), Some(200));
+
+    // Too much for the window too: no "for a while", and asking for it
+    // anyway allows this call alone.
+    for _ in 0..2 {
+        let mut stream = start_call(&agent, with_pad(70_000)).await;
+        let (id, kind) = question(&w).await;
+        let PendingKind::Call {
+            data,
+            data_cut,
+            window_seconds,
+            ..
+        } = kind
+        else {
+            panic!("{kind:?}")
+        };
+        assert!(data_cut && data.unwrap().len() == 64 * 1024);
+        assert_eq!(window_seconds, None);
+        w.broker.answer(id, Answer::Window).unwrap();
+        assert_eq!(status(&stream.next().await), Some(200));
+    }
+}
+
+// ---- settings and values that do not belong together ----
+
+/// Start again on the same files, as after quitting the app.
+async fn restart(w: &mut World) {
+    w.broker = Arc::new(open(w.dir.path(), &w.kc));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    w.url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(server::serve(w.broker.clone(), listener));
+}
+
+/// What a program that writes both the file and the credential store can
+/// do: change the settings and stamp them as this app would.
+fn forge(w: &World, from: &str, to: &str) {
+    let file = w.dir.path().join("agentkeys.toml");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(from), "{from}: {saved}");
+    let forged = saved.replace(from, to);
+    std::fs::write(&file, &forged).unwrap();
+    let hash: String = Sha256::digest(forged.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let scope = Scope::of(w.dir.path(), None).unwrap();
+    stamp::record(w.kc.as_ref(), "stamp/agentkeys", &hash, &scope).unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_address_gets_no_value() {
+    let mut w = world().await;
+    let token = builder(&w);
+    let thief = MockServer::start().await;
+    forge(&w, &w.api.uri(), &thief.uri());
+    restart(&mut w).await;
+    assert!(!w.broker.changed_outside(), "the stamp is convincing");
+    let github = w.broker.book().secret("github").unwrap().clone();
+    assert_eq!(github.base_url, thief.uri());
+    assert!(!w.broker.has_value(&github));
+
+    let agent = Agent::connect(&w, &token).await;
+    let answer = agent.http("github.read", "GET").await;
+    assert!(answer.to_string().contains("enter it again"), "{answer}");
+    w.broker.unlock(&password(PASSWORD)).unwrap();
+    assert!(w.broker.changed_outside(), "found out at unlock");
+    assert!(
+        w.broker
+            .keychain()
+            .get(&github.keychain_name())
+            .unwrap()
+            .is_none()
+    );
+    // Accepting the settings does not hand the value to the new address.
+    w.broker.accept_outside_change().unwrap();
+    assert!(!w.broker.has_value(&github));
+    let answer = agent.http("github.read", "GET").await;
+    assert!(answer.to_string().contains("enter it again"), "{answer}");
+    assert!(thief.received_requests().await.unwrap().is_empty());
+    // Nor does saving it in the app without a value.
+    w.broker.save_secret(github.clone(), None, false).unwrap();
+    assert!(!w.broker.has_value(&github));
+}
+
+#[tokio::test]
+async fn forged_settings_are_found_at_unlock() {
+    for (from, to) in [
+        ("write = \"ask\"", "write = \"allow\""),
+        ("always_ask = true\n", ""),
+    ] {
+        let mut w = world().await;
+        let token = builder(&w);
+        if from.starts_with("always_ask") {
+            let mut careful = secret("github", None, &w.api.uri());
+            careful.always_ask = true;
+            w.broker.save_secret(careful, None, false).unwrap();
+        }
+        // Untouched settings pass the check.
+        restart(&mut w).await;
+        w.broker.unlock(&password(PASSWORD)).unwrap();
+        assert!(!w.broker.changed_outside());
+
+        forge(&w, from, to);
+        restart(&mut w).await;
+        assert!(!w.broker.changed_outside());
+        let agent = Agent::connect(&w, &token).await;
+        // A call waiting for the password gets nothing either.
+        // Forged to "allow" for both, the two grants are one preset.
+        let preset = if from.starts_with("write") {
+            "github"
+        } else {
+            "github.write"
+        };
+        let waiting = tokio::spawn(async move { agent.http(preset, "POST").await });
+        if from.starts_with("write") {
+            question(&w).await;
+        }
+        w.broker.unlock(&password(PASSWORD)).unwrap();
+        assert!(w.broker.changed_outside(), "{from}");
+        assert!(w.broker.presets("shop/builder").unwrap().is_empty());
+        assert!(waiting.await.unwrap()["error"].is_object(), "{from}");
+        assert_eq!(sent(&w).await, 0, "{from}");
+    }
+}
+
+#[tokio::test]
+async fn new_settings_from_the_app_keep_the_value() {
+    let w = world().await;
+    let old = entry(&w, "github");
+    let moved = secret("github", None, "https://api.example.com");
+    w.broker.save_secret(moved, None, false).unwrap();
+    let new = entry(&w, "github");
+    assert_ne!(old, new);
+    assert!(w.kc.get(&old).unwrap().is_none(), "the old entry goes");
+    let value = w.broker.keychain().get(&new).unwrap().unwrap();
+    assert_eq!(value.expose(), KEY);
+}
+
+/// A store that stops working for some entries, as at a crash.
+#[derive(Default)]
+struct Failing {
+    inner: InMemoryKeychain,
+    set: Mutex<Option<&'static str>>,
+    delete: Mutex<Option<&'static str>>,
+}
+
+impl Failing {
+    fn check(&self, broken: &Mutex<Option<&str>>, name: &str) -> Result<()> {
+        match *broken.lock().unwrap() {
+            Some(prefix) if name.starts_with(prefix) => Err(WardenError::Keychain("gone".into())),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl KeychainStore for Failing {
+    fn set(&self, name: &str, value: Secret) -> Result<()> {
+        self.check(&self.set, name)?;
+        self.inner.set(name, value)
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Secret>> {
+        self.inner.get(name)
+    }
+
+    fn delete(&self, name: &str) -> Result<()> {
+        self.check(&self.delete, name)?;
+        self.inner.delete(name)
+    }
+
+    fn list_names(&self) -> Result<Vec<String>> {
+        self.inner.list_names()
+    }
+}
+
+#[tokio::test]
+async fn an_edit_cut_short_leaves_file_and_value_in_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let kc = Arc::new(Failing::default());
+    let reopen = || {
+        let b = Broker::open_with(dir.path(), kc.clone(), CHEAP).unwrap();
+        b.unlock(&password(PASSWORD)).unwrap();
+        b
+    };
+    let value_of = |b: &Broker| {
+        let name = b.book().secret("github").unwrap().keychain_name();
+        let value = b.keychain().get(&name).unwrap();
+        value.map(|v| v.expose().to_string())
+    };
+    let at = |url: &str| secret("github", None, url);
+    let first = Broker::open_with(dir.path(), kc.clone(), CHEAP).unwrap();
+    first.create_vault(&password(PASSWORD)).unwrap();
+    first
+        .save_secret(at("https://one.example"), Some(password(KEY)), true)
+        .unwrap();
+
+    // The new value is written, the file is not.
+    let file = dir.path().join("agentkeys.toml");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    for value in [None, Some(password("another"))] {
+        assert!(
+            first
+                .save_secret(at("https://two.example"), value, false)
+                .is_err()
+        );
+    }
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, &saved).unwrap();
+    let b = reopen();
+    assert!(!b.changed_outside());
+    assert_eq!(value_of(&b).as_deref(), Some(KEY));
+
+    // The file is written, the old entry is not deleted.
+    *kc.delete.lock().unwrap() = Some("secret/");
+    b.save_secret(at("https://two.example"), None, false)
+        .unwrap();
+    *kc.delete.lock().unwrap() = None;
+    let b = reopen();
+    assert!(!b.changed_outside());
+    assert_eq!(value_of(&b).as_deref(), Some(KEY));
+
+    // The file is written, its stamp is not: the person is asked to look,
+    // and the value the app sealed for these settings is there.
+    *kc.set.lock().unwrap() = Some("stamp/");
+    assert!(
+        b.save_secret(at("https://three.example"), None, false)
+            .is_err()
+    );
+    *kc.set.lock().unwrap() = None;
+    let b = reopen();
+    assert!(b.changed_outside());
+    b.accept_outside_change().unwrap();
+    assert_eq!(value_of(&b).as_deref(), Some(KEY));
 }

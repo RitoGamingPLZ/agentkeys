@@ -1,0 +1,2 @@
+# Run by bash on Windows runners too, where git would write CRLF.
+*.sh text eol=lf

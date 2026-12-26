@@ -2,6 +2,94 @@
 
 A small tray app that decides which AI agent may use which of your API keys. It is a fork of [mcp-warden](https://github.com/ermoluk/mcp-warden) (Apache-2.0); read **[app/README.md](app/README.md)** for the app. The rest of this page is mcp-warden's own README, for the command line tool agentkeys is built on.
 
+## Install agentkeys
+
+The builds are **not signed** yet, so Windows and macOS warn you (see below).
+There is no auto-update and no telemetry. To update, quit agentkeys and use
+the same tool again (`brew upgrade`, `scoop update agentkeys`, or the script).
+
+**macOS (Intel and Apple silicon), Homebrew**
+
+```bash
+brew tap RitoGamingPLZ/agentkeys https://github.com/RitoGamingPLZ/agentkeys
+brew install --cask ritogamingplz/agentkeys/agentkeys
+```
+
+Use the full name in the second line: Homebrew only runs a cask from another
+repository when you name it like this (or after `brew trust`).
+
+**Windows x64, Scoop** (portable build)
+
+```powershell
+scoop bucket add agentkeys https://github.com/RitoGamingPLZ/agentkeys
+scoop install agentkeys/agentkeys
+```
+
+**Windows x64, PowerShell** (installer, for your user only, no admin)
+
+```powershell
+irm https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.ps1 | iex
+```
+
+**macOS or Linux x64, shell script** (no sudo)
+
+```bash
+curl -fsSL https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.sh | sh
+```
+
+Both scripts check the SHA-256 of the download before they install it.
+
+**Direct download**
+
+| System | File |
+|--------|------|
+| Windows installer | [agentkeys-windows-x64-setup.exe](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-setup.exe) |
+| Windows portable | [agentkeys-windows-x64-portable.zip](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-portable.zip) |
+| macOS | [agentkeys-macos-universal.dmg](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-macos-universal.dmg) |
+| Linux, Debian and Ubuntu | [agentkeys-linux-x64.deb](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.deb) |
+| Linux, other | [agentkeys-linux-x64.AppImage](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.AppImage) |
+| Checksums | [SHA256SUMS](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/SHA256SUMS) |
+
+Linux needs a Secret Service keyring (GNOME Keyring or KWallet). The files are
+built on Ubuntu 22.04 and need a system at least that new. The AppImage also
+needs FUSE 2 (`libfuse2` or `libfuse2t64`).
+
+### First start of an unsigned app
+
+- **Windows:** if you downloaded the file in a browser, SmartScreen says
+  "Windows protected your PC". Click **More info**, then **Run anyway**. If
+  *Smart App Control* is on, Windows blocks unsigned apps and there is no
+  button to allow one. Then agentkeys does not run on that computer for now.
+- **macOS:** open the app once. macOS blocks it. Go to **System Settings >
+  Privacy & Security**, scroll down and click **Open Anyway** (the button stays
+  for about an hour). Or run
+  `xattr -dr com.apple.quarantine /Applications/agentkeys.app`.
+  You may have to do this again after each update.
+
+The scripts do not set the "downloaded from the internet" mark, so these
+warnings usually do not appear. Nobody checked the app for you then: the
+checksum is your check.
+
+### Check a download
+
+Put the file and `SHA256SUMS` in one folder.
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS      # Linux
+shasum -a 256 --ignore-missing -c SHA256SUMS  # macOS
+```
+
+```powershell
+Get-FileHash .\agentkeys-windows-x64-setup.exe   # compare with SHA256SUMS
+```
+
+A checksum only shows the file arrived complete. To check that GitHub Actions
+built it from this repository, use the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
+```
+
 ---
 
 # mcp-warden

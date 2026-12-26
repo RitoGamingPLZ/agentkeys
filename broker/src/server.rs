@@ -4,25 +4,28 @@
 //! role has an MCP service of its own, so a session opened with one role's
 //! token cannot be continued with another's.
 
-use crate::approvals::AskInApp;
+use crate::approvals::{AskPerson, CALLER, Caller, shown_data};
 use crate::broker::{Broker, RolePresets};
+use crate::vault::VaultState;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mcp_warden::executor::ActionExecutor;
-use mcp_warden::mcp::server::WardenServer;
+use mcp_warden::mcp::server::{ProxyHttpArgs, WardenServer};
 use mcp_warden_core::audit::AuditSink;
 use rmcp::ErrorData as McpError;
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
-use rmcp::handler::server::tool::ToolCallContext;
-use rmcp::model::{CallToolResult, JsonObject, Tool};
+use rmcp::handler::server::tool::{IntoCallToolResult, ToolCallContext};
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{CallToolResponse, CallToolResult, JsonObject, Tool};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -31,10 +34,9 @@ pub const DEFAULT_PORT: u16 = 47321;
 /// An agent may sit idle for most of a day and then carry on.
 const SESSION_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// Agents get HTTP calls only. In particular not `get_secret_for_env`,
-/// which would put a secret's value into the conversation.
-const TOOLS: [&str; 2] = ["list_presets", "proxy_http"];
-
+/// Agents get HTTP calls only: `list_presets`, `proxy_http` and
+/// `request_access`. In particular not `get_secret_for_env`, which would put
+/// a secret's value into the conversation.
 type Mcp = StreamableHttpService<WardenServer, LocalSessionManager>;
 
 struct Gate {
@@ -133,8 +135,8 @@ fn session(broker: &Arc<Broker>, role: &str) -> mcp_warden_core::error::Result<W
     // Who asked, in every record of this session.
     audit.set_session(role);
     let client: Arc<OnceLock<String>> = Arc::default();
-    let ask = AskInApp {
-        approvals: broker.approvals.clone(),
+    let ask = AskPerson {
+        broker: broker.clone(),
         role: role.to_string(),
         client: client.clone(),
     };
@@ -144,9 +146,94 @@ fn session(broker: &Arc<Broker>, role: &str) -> mcp_warden_core::error::Result<W
         broker: broker.clone(),
         role: role.to_string(),
     };
-    Ok(WardenServer::new(Arc::new(presets), Arc::new(executor))
-        .with_client_label(client)
-        .with_only_tools(&TOOLS, access_tool(broker.clone(), role.to_string())))
+    let server = WardenServer::new(Arc::new(presets), Arc::new(executor)).with_client_label(client);
+    let mut tools = access_tool(broker.clone(), role.to_string());
+    if let Some(tool) = server
+        .served_tools()
+        .into_iter()
+        .find(|t| t.name == "proxy_http")
+    {
+        tools.add_route(proxy_route(tool, broker.clone(), role.to_string()));
+    }
+    Ok(server.with_only_tools(&["list_presets"], tools))
+}
+
+/// mcp-warden's `proxy_http`, after waiting for the vault and with what the
+/// question needs to know about the call.
+fn proxy_route(tool: Tool, broker: Arc<Broker>, role: String) -> ToolRoute<WardenServer> {
+    // The lock count at this session's last call.
+    let locks = Arc::new(AtomicU64::new(broker.lock_count()));
+    ToolRoute::new_dyn(tool, move |ctx: ToolCallContext<'_, WardenServer>| {
+        let (broker, role, locks) = (broker.clone(), role.clone(), locks.clone());
+        Box::pin(async move { proxy(&broker, &role, &locks, ctx).await })
+    })
+}
+
+async fn proxy(
+    broker: &Broker,
+    role: &str,
+    locks: &AtomicU64,
+    ctx: ToolCallContext<'_, WardenServer>,
+) -> Result<CallToolResponse, McpError> {
+    let server = ctx.service;
+    let arguments = Value::Object(ctx.arguments.unwrap_or_default());
+    let args: ProxyHttpArgs = serde_json::from_value(arguments).map_err(|e| {
+        McpError::invalid_params(format!("failed to deserialize parameters: {e}"), None)
+    })?;
+    // A call the role could never make, or a paused agentkeys, is refused at
+    // once: only a call that could run is worth asking for the password.
+    let could_run = broker.serving()
+        && broker
+            .presets(role)
+            .is_ok_and(|p| p.iter().any(|p| p.name == args.preset_name));
+    let mut waited = false;
+    if could_run {
+        let refuse = |why: String| {
+            let summary = mcp_warden::executor::summary::http(&args.method, None, &args.path);
+            let err = mcp_warden_core::error::WardenError::Executor(why.clone());
+            server
+                .executor
+                .record_refused(&args.preset_name, "proxy_http", &summary, &err);
+            McpError::invalid_request(why, None)
+        };
+        if broker.vault_state() == VaultState::New {
+            return Err(refuse(
+                "the user has not set a password in agentkeys yet".into(),
+            ));
+        }
+        // `<secret>`, `<secret>.read` or `<secret>.write`.
+        let secret = args.preset_name.split('.').next().unwrap_or_default();
+        if !broker
+            .book()
+            .secret(secret)
+            .is_some_and(|s| broker.has_value(s))
+        {
+            return Err(refuse(format!(
+                "agentkeys has no value for the secret \"{secret}\"; the user must enter it \
+                 again in agentkeys"
+            )));
+        }
+        if broker.vault_state() == VaultState::Locked {
+            waited = true;
+            broker
+                .wait_unlock(role, server.client_name())
+                .await
+                .map_err(|e| refuse(e.to_string()))?;
+        }
+    }
+    let count = broker.lock_count();
+    if locks.swap(count, Ordering::SeqCst) != count {
+        server.executor.end_approval_windows().await;
+    }
+    let caller = Caller {
+        peer: ctx.request_context.peer.clone(),
+        data: shown_data(args.query.as_ref(), args.body.as_ref()),
+        waited,
+    };
+    CALLER
+        .scope(caller, server.proxy_http(Parameters(args)))
+        .await
+        .into_call_tool_result()
 }
 
 #[derive(Deserialize)]

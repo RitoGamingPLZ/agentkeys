@@ -5,6 +5,7 @@ use mcp_warden_core::error::{Result, WardenError};
 use mcp_warden_core::keychain::KeychainStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
 const READ: [&str; 2] = ["GET", "HEAD"];
@@ -16,6 +17,10 @@ pub const WINDOW_SECONDS: u64 = 15 * 60;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Book {
+    /// How long unlocking lasts. `None`: the default. First, because TOML
+    /// wants plain values before tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock_minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret: Vec<SecretEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -70,6 +75,9 @@ pub struct Role {
     pub name: String,
     /// SHA-256 of the role's token, hex. The token is shown once and not kept.
     pub token_sha256: String,
+    /// Whether a question may also be answered in the agent's terminal.
+    #[serde(default = "yes")]
+    pub terminal: bool,
     /// By secret name. No entry: no access.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grants: BTreeMap<String, Grant>,
@@ -96,9 +104,26 @@ pub enum Level {
 }
 
 impl SecretEntry {
-    /// The entry in the OS credential store that holds the value.
+    /// The entry in the OS credential store that holds the value. It names
+    /// everything that decides where the value may go, and the vault seals
+    /// the value to this name: under other settings there is no value.
     pub fn keychain_name(&self) -> String {
-        keychain_name(&self.name)
+        let settings = serde_json::to_vec(&(
+            "agentkeys binding v1",
+            &self.name,
+            &self.base_url,
+            &self.send,
+            &self.project,
+            &self.paths,
+            self.always_ask,
+        ))
+        .expect("strings and a boolean always serialise");
+        let hash: String = Sha256::digest(settings)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        // '@' is in no secret's name.
+        format!("secret/{}@{hash}", self.name)
     }
 
     fn preset(&self, name: String, methods: &[&str], level: Level) -> Result<Preset> {
@@ -128,10 +153,6 @@ impl SecretEntry {
         }))
         .map_err(|e| WardenError::Config(e.to_string()))
     }
-}
-
-pub fn keychain_name(secret: &str) -> String {
-    format!("secret/{secret}")
 }
 
 impl Role {
@@ -254,6 +275,10 @@ impl Book {
         }
         Ok(())
     }
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Whether roles of `project` may be granted `s`.

@@ -2,7 +2,8 @@
 //! no command returns one. A role's token goes out once, when it is made.
 
 use crate::{App, CHANGED, sync_tray, windows};
-use agentkeys_broker::{Answer, Grant, Pending, SecretEntry, server};
+use agentkeys_broker::{Answer, Grant, Pending, PendingKind, SecretEntry, VaultState, server};
+use chrono::{DateTime, Utc};
 use mcp_warden_core::audit::AuditEvent;
 use mcp_warden_core::error::WardenError;
 use mcp_warden_core::secret::Secret;
@@ -14,11 +15,20 @@ use tauri_plugin_autostart::ManagerExt;
 type Done<T = ()> = Result<T, String>;
 
 #[derive(Serialize)]
+pub struct SecretView {
+    #[serde(flatten)]
+    entry: SecretEntry,
+    /// `false`: the person has to enter the value again.
+    has_value: bool,
+}
+
+#[derive(Serialize)]
 pub struct RoleView {
     id: String,
     project: String,
     name: String,
     grants: BTreeMap<String, Grant>,
+    terminal: bool,
 }
 
 #[derive(Serialize)]
@@ -32,7 +42,10 @@ pub struct Overview {
     url: String,
     folder: String,
     version: &'static str,
-    secrets: Vec<SecretEntry>,
+    vault: VaultState,
+    unlocked_until: Option<DateTime<Utc>>,
+    unlock_minutes: u32,
+    secrets: Vec<SecretView>,
     roles: Vec<RoleView>,
     pending: Vec<Pending>,
 }
@@ -40,7 +53,21 @@ pub struct Overview {
 #[tauri::command(async)]
 pub fn overview(app: AppHandle, state: State<'_, App>) -> Overview {
     let broker = state.broker().ok();
-    let book = broker.as_ref().map(|b| b.book()).unwrap_or_default();
+    // Before the data is open nothing is known to be unlocked.
+    let vault = broker
+        .as_ref()
+        .map_or(VaultState::Locked, |b| b.vault_state());
+    let unlocked = vault == VaultState::Unlocked;
+    let book = broker
+        .as_ref()
+        .filter(|_| unlocked)
+        .map(|b| b.book())
+        .unwrap_or_default();
+    let mut pending = broker
+        .as_ref()
+        .map(|b| b.approvals.list())
+        .unwrap_or_default();
+    pending.retain(|p| unlocked || !matches!(p.kind, PendingKind::Call { .. }));
     Overview {
         ready: broker.is_some(),
         problem: state.problem.lock().unwrap().clone(),
@@ -53,7 +80,17 @@ pub fn overview(app: AppHandle, state: State<'_, App>) -> Overview {
             .map(|b| b.dir().display().to_string())
             .unwrap_or_default(),
         version: env!("CARGO_PKG_VERSION"),
-        secrets: book.secret,
+        vault,
+        unlocked_until: broker.as_ref().and_then(|b| b.unlocked_until()),
+        unlock_minutes: broker.as_ref().map_or(1440, |b| b.unlock_minutes()),
+        secrets: book
+            .secret
+            .into_iter()
+            .map(|entry| SecretView {
+                has_value: broker.as_ref().is_some_and(|b| b.has_value(&entry)),
+                entry,
+            })
+            .collect(),
         // Without the token's hash: the window has no use for it.
         roles: book
             .role
@@ -63,9 +100,10 @@ pub fn overview(app: AppHandle, state: State<'_, App>) -> Overview {
                 project: r.project,
                 name: r.name,
                 grants: r.grants,
+                terminal: r.terminal,
             })
             .collect(),
-        pending: broker.map(|b| b.approvals.list()).unwrap_or_default(),
+        pending,
     }
 }
 
@@ -143,7 +181,7 @@ pub fn delete_role(app: AppHandle, state: State<'_, App>, id: String) -> Done {
 /// `false`: the question was no longer open, so nothing was approved.
 #[tauri::command(async)]
 pub fn answer(state: State<'_, App>, id: u64, answer: Answer) -> Done<bool> {
-    Ok(state.broker()?.approvals.answer(id, answer))
+    state.broker()?.answer(id, answer).map_err(say)
 }
 
 #[tauri::command(async)]
@@ -154,7 +192,10 @@ pub fn set_paused(app: AppHandle, state: State<'_, App>, paused: bool) -> Done {
 }
 
 #[tauri::command(async)]
-pub fn set_autostart(app: AppHandle, on: bool) -> Done {
+pub fn set_autostart(app: AppHandle, state: State<'_, App>, on: bool) -> Done {
+    if state.broker()?.vault_state() != VaultState::Unlocked {
+        return Err("Unlock agentkeys first".into());
+    }
     autostart(&app, on)?;
     changed(&app);
     Ok(())
@@ -176,6 +217,57 @@ pub fn retry(app: AppHandle) {
 #[tauri::command(async)]
 pub fn show_main(app: AppHandle) {
     windows::open_main(&app);
+}
+
+/// Set the first password. The vault is then open.
+#[tauri::command(async)]
+pub fn create_vault(app: AppHandle, state: State<'_, App>, password: String) -> Done {
+    let password = Secret::new(password);
+    let done = state.broker()?.create_vault(&password).map_err(say);
+    changed(&app);
+    done
+}
+
+#[tauri::command(async)]
+pub fn unlock(app: AppHandle, state: State<'_, App>, password: String) -> Done {
+    let password = Secret::new(password);
+    state.broker()?.unlock(&password).map_err(say)?;
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn lock(app: AppHandle, state: State<'_, App>) -> Done {
+    state.broker()?.lock();
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn change_password(state: State<'_, App>, current: String, new: String) -> Done {
+    let (current, new) = (Secret::new(current), Secret::new(new));
+    state.broker()?.change_password(&current, &new).map_err(say)
+}
+
+#[tauri::command(async)]
+pub fn set_unlock_minutes(app: AppHandle, state: State<'_, App>, minutes: u32) -> Done {
+    state.broker()?.set_unlock_minutes(minutes).map_err(say)?;
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn reset_vault(app: AppHandle, state: State<'_, App>) -> Done {
+    let done = state.broker()?.reset_vault().map_err(say);
+    changed(&app);
+    done
+}
+
+#[tauri::command(async)]
+pub fn set_role_terminal(app: AppHandle, state: State<'_, App>, id: String, on: bool) -> Done {
+    state.broker()?.set_role_terminal(&id, on).map_err(say)?;
+    changed(&app);
+    Ok(())
 }
 
 pub fn autostart(app: &AppHandle, on: bool) -> Done {

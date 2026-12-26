@@ -1,8 +1,11 @@
 name: ci
+# Pushes to main run these checks through app-release.yml, which calls this
+# file and releases only when every job here passed.
 on:
-  push:
-    branches: [main]
   pull_request:
+  push:
+    branches-ignore: [main]
+  workflow_call:
   # Weekly, so an upstream release that breaks a fresh build shows up
   # between our own changes too (see the fresh-dependencies job).
   schedule:
@@ -11,22 +14,28 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to a pull request replaces the older run. Other runs
+  # (main through app-release.yml, the schedule) are never cancelled.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Linux deps (DBus / secret-service)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
@@ -34,29 +43,97 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features --no-fail-fast
 
-  # Known vulnerabilities, licenses, banned and unknown sources. Accepted
-  # advisories are listed, with reasons, in deny.toml and .cargo/audit.toml.
-  supply-chain:
-    runs-on: ubuntu-latest
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu runner, as in the release build. While the
+        # repository is private, minutes are limited (macOS counts ten times):
+        # Windows and macOS are then covered by the release build, which
+        # installs, starts and tests the same app.
+        os: ${{ fromJSON(github.event.repository.private && '["ubuntu-22.04"]' || '["ubuntu-22.04","macos-26","windows-2025"]') }}
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: taiki-e/install-action@1919c4a95903d2c33e4a221102edca87309fc14b # v2
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app
+      - name: Linux deps (Tauri, and a desktop for the smoke test)
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          libxdo-dev libssl-dev libdbus-1-dev pkg-config
+          xvfb xauth dbus dbus-x11 gnome-keyring
+      - run: cargo fmt --manifest-path app/Cargo.toml -- --check
+      - run: cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path app/Cargo.toml
+      - run: cargo build --locked --release --manifest-path app/Cargo.toml
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: sh packaging/agentkeys/smoke-linux.sh app/target/release/agentkeys
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: sh packaging/agentkeys/smoke-macos.sh app/target/release/agentkeys
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        run: python packaging/agentkeys/smoke.py app/target/release/agentkeys.exe
+
+  # Known vulnerabilities, licenses, banned and unknown sources, for both
+  # lockfiles. Accepted advisories are listed, with reasons, in deny.toml and
+  # .cargo/audit.toml.
+  supply-chain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-deny,cargo-audit
       - run: cargo deny check
+      - run: cargo-deny --manifest-path app/Cargo.toml --config deny.toml check
       - run: cargo audit
 
-  # What `cargo install mcp-warden` without --locked builds: the newest
-  # compatible version of every dependency, not the committed lockfile.
-  fresh-dependencies:
-    runs-on: ubuntu-latest
+  # Install scripts and packaging files.
+  scripts:
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - run: shellcheck install.sh install-agentkeys.sh packaging/*.sh packaging/agentkeys/*.sh
+      - run: sh packaging/agentkeys/test-install.sh
+      - run: ruby -c Casks/agentkeys.rb
+      - run: jq empty bucket/agentkeys.json app/tauri.conf.json
+      - name: PowerShell scripts
+        shell: pwsh
+        run: |
+          $found = Invoke-ScriptAnalyzer -Path install-agentkeys.ps1 -Severity Warning, Error `
+            -ExcludeRule PSAvoidUsingWriteHost
+          $found | Format-Table -AutoSize
+          if ($found) { exit 1 }
+
+  # What `cargo install mcp-warden` without --locked builds: the newest
+  # compatible version of every dependency, not the committed lockfile. Only
+  # weekly: a new release of someone else must not block a release here.
+  fresh-dependencies:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
       - name: Linux deps (DBus / secret-service)

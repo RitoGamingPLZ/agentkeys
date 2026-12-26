@@ -8,7 +8,7 @@ mod commands;
 mod windows;
 
 use agentkeys_broker::keychain::AppKeychain;
-use agentkeys_broker::{Broker, server};
+use agentkeys_broker::{Broker, VaultState, server};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -29,6 +29,7 @@ struct App {
     /// Why there is no broker, or why agents cannot connect.
     problem: Mutex<Option<String>>,
     pause_item: Mutex<Option<CheckMenuItem<Wry>>>,
+    lock_item: Mutex<Option<MenuItem<Wry>>>,
 }
 
 impl App {
@@ -67,6 +68,13 @@ fn main() {
             commands::accept_outside_change,
             commands::retry,
             commands::show_main,
+            commands::create_vault,
+            commands::unlock,
+            commands::lock,
+            commands::change_password,
+            commands::set_unlock_minutes,
+            commands::reset_vault,
+            commands::set_role_terminal,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -120,6 +128,7 @@ fn start(app: &AppHandle) {
             }
             sync_tray(app);
             tauri::async_runtime::spawn(serve(app.clone(), broker.clone()));
+            tauri::async_runtime::spawn(broker.clone().watch_expiry());
             tauri::async_runtime::spawn(windows::follow_questions(app.clone(), broker));
         }
         Err(e) => {
@@ -178,8 +187,9 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let pause =
         CheckMenuItem::with_id(app, "pause", "Pause all agents", true, false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit (agents lose access)", true, None::<&str>)?;
+    let lock = MenuItem::with_id(app, "lock", "Lock now", false, None::<&str>)?;
     let line = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &pause, &line, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &lock, &pause, &line, &quit])?;
     TrayIconBuilder::with_id("tray")
         .icon(tauri::include_image!("icons/32x32.png"))
         .tooltip("agentkeys")
@@ -187,6 +197,13 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => windows::open_main(app),
+            "lock" => {
+                if let Ok(broker) = app.state::<App>().broker() {
+                    broker.lock();
+                }
+                sync_tray(app);
+                let _ = app.emit(CHANGED, ());
+            }
             "pause" => {
                 if let Ok(broker) = app.state::<App>().broker() {
                     let _ = broker.set_paused(!broker.paused());
@@ -209,6 +226,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
     *app.state::<App>().pause_item.lock().unwrap() = Some(pause);
+    *app.state::<App>().lock_item.lock().unwrap() = Some(lock);
     Ok(())
 }
 
@@ -220,11 +238,18 @@ fn sync_tray(app: &AppHandle) {
     if let Some(item) = state.pause_item.lock().unwrap().as_ref() {
         let _ = item.set_checked(paused);
     }
+    let vault = broker.vault_state();
+    if let Some(item) = state.lock_item.lock().unwrap().as_ref() {
+        let _ = item.set_enabled(vault == VaultState::Unlocked);
+    }
     let waiting = broker.approvals.list().len();
-    let tip = match (paused, waiting) {
-        (true, _) => "agentkeys: paused".to_string(),
-        (false, 0) => "agentkeys".to_string(),
-        (false, n) => format!("agentkeys: {n} waiting for you"),
+    let locked = vault == VaultState::Locked;
+    let tip = match (paused, locked, waiting) {
+        (true, ..) => "agentkeys: paused".to_string(),
+        (false, true, 0) => "agentkeys: locked".to_string(),
+        (false, true, n) => format!("agentkeys: locked, {n} waiting for you"),
+        (false, false, 0) => "agentkeys".to_string(),
+        (false, false, n) => format!("agentkeys: {n} waiting for you"),
     };
     if let Some(tray) = app.tray_by_id("tray") {
         let _ = tray.set_tooltip(Some(tip));

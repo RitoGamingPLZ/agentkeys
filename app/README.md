@@ -4,27 +4,142 @@ Your coding agents ask you for API keys again and again. With agentkeys you
 enter each key once, decide which agent may use it, and the agents stop asking.
 They never see a key: agentkeys makes the API call for them.
 
+## Install
+
+The builds are **not signed** yet, so Windows and macOS warn you (see below).
+There is no auto-update and no telemetry. To update, quit agentkeys and use
+the same tool again (`brew upgrade`, `scoop update agentkeys`, or the script).
+
+**macOS (Intel and Apple silicon), Homebrew**
+
+```bash
+brew tap RitoGamingPLZ/agentkeys https://github.com/RitoGamingPLZ/agentkeys
+brew install --cask ritogamingplz/agentkeys/agentkeys
+```
+
+Use the full name in the second line: Homebrew only runs a cask from another
+repository when you name it like this (or after `brew trust`).
+
+**Windows x64, Scoop** (portable build)
+
+```powershell
+scoop bucket add agentkeys https://github.com/RitoGamingPLZ/agentkeys
+scoop install agentkeys/agentkeys
+```
+
+**Windows x64, PowerShell** (installer, for your user only, no admin)
+
+```powershell
+irm https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.ps1 | iex
+```
+
+**macOS or Linux x64, shell script** (no sudo)
+
+```bash
+curl -fsSL https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.sh | sh
+```
+
+Both scripts check the SHA-256 of the download before they install it.
+
+**Direct download**
+
+| System | File |
+|--------|------|
+| Windows installer | [agentkeys-windows-x64-setup.exe](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-setup.exe) |
+| Windows portable | [agentkeys-windows-x64-portable.zip](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-portable.zip) |
+| macOS | [agentkeys-macos-universal.dmg](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-macos-universal.dmg) |
+| Linux, Debian and Ubuntu | [agentkeys-linux-x64.deb](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.deb) |
+| Linux, other | [agentkeys-linux-x64.AppImage](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.AppImage) |
+| Checksums | [SHA256SUMS](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/SHA256SUMS) |
+
+Linux needs a Secret Service keyring (GNOME Keyring or KWallet). The files are
+built on Ubuntu 22.04 and need a system at least that new. The AppImage also
+needs FUSE 2 (`libfuse2` or `libfuse2t64`).
+
+### First start of an unsigned app
+
+- **Windows:** if you downloaded the file in a browser, SmartScreen says
+  "Windows protected your PC". Click **More info**, then **Run anyway**. If
+  *Smart App Control* is on, Windows blocks unsigned apps and there is no
+  button to allow one. Then agentkeys does not run on that computer for now.
+- **macOS:** open the app once. macOS blocks it. Go to **System Settings >
+  Privacy & Security**, scroll down and click **Open Anyway** (the button stays
+  for about an hour). Or run
+  `xattr -dr com.apple.quarantine /Applications/agentkeys.app`.
+  You may have to do this again after each update.
+
+The scripts do not set the "downloaded from the internet" mark, so these
+warnings usually do not appear. Nobody checked the app for you then: the
+checksum is your check.
+
+### Check a download
+
+Put the file and `SHA256SUMS` in one folder.
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS      # Linux
+shasum -a 256 --ignore-missing -c SHA256SUMS  # macOS
+```
+
+```powershell
+Get-FileHash .\agentkeys-windows-x64-setup.exe   # compare with SHA256SUMS
+```
+
+A checksum only shows the file arrived complete. To check that GitHub Actions
+built it from this repository, use the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
+```
+
 ## How it works
 
-1. **Add a secret**: the key, and the one API address it may be sent to. A
+1. **Choose a password** at the first start (at least 10 characters). It
+   protects your stored keys.
+2. **Add a secret**: the key, and the one API address it may be sent to. A
    secret is global or belongs to one project.
-2. **Add a role** for each agent job in a project, such as `shop/builder`. For
+3. **Add a role** for each agent job in a project, such as `shop/builder`. For
    each secret, choose *No*, *Ask me* or *Yes*, separately for reading and for
    changing things.
-3. **Connect the agent**: the app shows the command or setting for Claude Code,
+4. **Connect the agent**: the app shows the command or setting for Claude Code,
    Codex, OpenCode, Antigravity, Kimi and others. It contains the role's token,
    which is shown once.
-4. When a role says *Ask me*, a window opens: allow once, allow for 15 minutes,
-   or deny. No answer in two minutes means no.
+5. When a role says *Ask me*, you get a question: allow once, allow for 15
+   minutes, or deny. It shows what the agent sends. No answer in two minutes
+   means no.
 
 An agent that lacks access calls `request_access`, and the app shows you what it
 needs and why. You never paste a key into a chat.
+
+## The password lock
+
+- You unlock agentkeys for 1 hour, 8 hours, 24 hours (the default) or 5 days.
+  The time counts from the unlock. **Lock now** ends it at once. Restarting the
+  app also locks it.
+- While locked, no agent can use any key, also a role that says *Yes*. A call
+  opens the unlock window and waits up to two minutes.
+- You type the password only in the app's own window. agentkeys never asks for
+  it in a terminal or in a chat. Do not give it to an agent.
+- **There is no way to get a forgotten password back.** You can only reset
+  agentkeys, which deletes every stored key. Your roles and settings stay.
+
+## Answering in the terminal
+
+Some agents (Claude Code, Codex, T3 Code) can show the question in their own
+terminal. The app shows it too, and the first answer counts. In the terminal you
+can allow once or deny. "Allow for 15 minutes" is only in the app.
+
+- You can switch this off for each role: **Answer in the agent's terminal**.
+- A secret with **Always ask me** is asked only in the app.
+- **Limit:** a program that runs as you and has a role's token could answer that
+  role's terminal questions itself. Use **Always ask me** for important keys,
+  or switch terminal answers off for the role.
 
 ## Where things are
 
 | What | Where |
 |------|-------|
-| Secret values | The system's credential store: Windows Credential Manager, macOS Keychain, or the Linux Secret Service (GNOME Keyring, KWallet) |
+| Secret values, encrypted with your password | The system's credential store: Windows Credential Manager, macOS Keychain, or the Linux Secret Service (GNOME Keyring, KWallet) |
 | Secrets' settings, roles | `agentkeys.toml` in your config folder (shown in Settings), without any value or token |
 | Activity | `audit.db` in the same folder |
 | Agents connect to | `http://127.0.0.1:47321/mcp`, this computer only |
@@ -35,13 +150,14 @@ ours. Closing the window leaves only the tray icon and the local server.
 ## What it does not protect against
 
 - Agents run as you. A program that runs as you can read another role's token
-  from that project's settings, and could read the credential store itself.
-  Roles keep an agent to its job; they are not a wall against malware.
+  from that project's settings. Roles keep an agent to its job; they are not a
+  wall against malware.
+- The password protects the keys while agentkeys is locked. Malware that
+  records your typing, or reads the app's memory while it is unlocked, can get
+  them.
 - An agent that controls your screen could click *Allow*.
 - An allowed call can still do harm with what the API permits. Give keys the
   least rights the service offers.
-- The question shows the method and address of a call, not its search terms or
-  the data it sends.
 
 ## Limits of this version
 
@@ -49,11 +165,16 @@ ours. Closing the window leaves only the tray icon and the local server.
   tools do not go through it yet. Neither do APIs that need form data (Stripe
   changes) or an extra header (Anthropic, Notion).
 - Keys that your own app needs to run (`.env`) are not its job.
+- No auto-update: check the releases page yourself.
+- The builds are unsigned.
 
-## Build
+## Build from source
 
 Needs Rust and [Tauri's system packages](https://tauri.app/start/prerequisites/).
 
 ```bash
 cargo build --release --manifest-path app/Cargo.toml
 ```
+
+Releases, signing and package managers:
+[packaging/agentkeys/README.md](../packaging/agentkeys/README.md).

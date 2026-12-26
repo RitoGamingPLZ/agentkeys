@@ -1,0 +1,586 @@
+//! Secret values at rest, encrypted under the person's password.
+//!
+//! Every `secret/*` entry of the OS store is sealed with XChaCha20-Poly1305
+//! under a random 256-bit vault key, with the entry's name as associated
+//! data. The vault key is wrapped with a key Argon2id derives from the
+//! password; wrapped key, salt and parameters share one entry. The open key
+//! lives only in this process, and only until a deadline.
+
+use argon2::{Algorithm, Argon2, Block, Params, Version};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD as B64;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use chrono::{DateTime, Utc};
+use hmac::{Hmac, Mac};
+use mcp_warden_core::error::{Result, WardenError};
+use mcp_warden_core::keychain::KeychainStore;
+use mcp_warden_core::secret::Secret;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+use zeroize::{Zeroize, Zeroizing};
+
+/// The entry that holds the wrapped vault key.
+const RECORD: &str = "vault/key";
+/// What the wrapped key is bound to.
+const RECORD_AAD: &[u8] = b"agentkeys vault v1";
+/// The entry that holds the tag over the settings file.
+const SIGNATURE: &str = "vault/settings";
+/// Entries whose values are encrypted.
+const SEALED: &str = "secret/";
+/// Starts an encrypted entry: `ak1.<parts>.<generation>.<first part>`.
+const FORMAT: &str = "ak1.";
+/// Characters of ciphertext per entry. Windows Credential Manager holds
+/// 2560 bytes a value, which is 1280 UTF-16 characters.
+const PART: usize = 1200;
+/// The longest value that can be stored, in bytes.
+pub const MAX_VALUE_BYTES: usize = 8192;
+const MAX_PARTS: usize = 16;
+/// The fewest characters a password may have.
+pub const MIN_PASSWORD: usize = 10;
+
+pub const WRONG_PASSWORD: &str = "Wrong password";
+
+/// Argon2id's cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kdf {
+    pub memory_kib: u32,
+    pub passes: u32,
+    pub lanes: u32,
+}
+
+impl Default for Kdf {
+    /// Well above OWASP's minimum (19 MiB, 2 passes): about half a second.
+    fn default() -> Self {
+        Self {
+            memory_kib: 128 * 1024,
+            passes: 3,
+            lanes: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VaultState {
+    /// No password is set yet.
+    New,
+    Locked,
+    Unlocked,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    version: u32,
+    memory_kib: u32,
+    passes: u32,
+    lanes: u32,
+    salt: String,
+    nonce: String,
+    key: String,
+}
+
+type Key = Zeroizing<[u8; 32]>;
+
+/// The unlocked vault. It ends at whichever deadline comes first: the wall
+/// clock also counts the time the computer slept, the monotonic clock does
+/// not move when someone turns the clock back.
+struct Open {
+    key: Key,
+    since_wall: DateTime<Utc>,
+    since_mono: Instant,
+    lasts: Duration,
+}
+
+impl Open {
+    fn until(&self) -> DateTime<Utc> {
+        self.since_wall + self.lasts
+    }
+
+    fn over(&self, wall: DateTime<Utc>, mono: Instant) -> bool {
+        wall >= self.until() || mono.saturating_duration_since(self.since_mono) >= self.lasts
+    }
+}
+
+pub struct Vault {
+    inner: Arc<dyn KeychainStore>,
+    kdf: Kdf,
+    exists: AtomicBool,
+    open: RwLock<Option<Open>>,
+}
+
+impl Vault {
+    pub fn new(inner: Arc<dyn KeychainStore>, kdf: Kdf) -> Result<Self> {
+        let exists = inner.get(RECORD)?.is_some();
+        Ok(Self {
+            inner,
+            kdf,
+            exists: AtomicBool::new(exists),
+            open: RwLock::default(),
+        })
+    }
+
+    pub fn state(&self) -> VaultState {
+        if !self.exists.load(Ordering::SeqCst) {
+            VaultState::New
+        } else if self.key().is_ok() {
+            VaultState::Unlocked
+        } else {
+            VaultState::Locked
+        }
+    }
+
+    /// Whether the key is still in memory although its time is over.
+    pub fn expired(&self) -> bool {
+        let open = self.open.read().unwrap();
+        open.as_ref()
+            .is_some_and(|o| o.over(Utc::now(), Instant::now()))
+    }
+
+    pub fn unlocked_until(&self) -> Option<DateTime<Utc>> {
+        let open = self.open.read().unwrap();
+        open.as_ref()
+            .filter(|o| !o.over(Utc::now(), Instant::now()))
+            .map(Open::until)
+    }
+
+    /// Set the first password, and leave the vault open for `lasts`.
+    pub fn create(&self, password: &Secret, lasts: Duration) -> Result<()> {
+        if self.exists.load(Ordering::SeqCst) {
+            return Err(invalid("a password is already set"));
+        }
+        check_password(password)?;
+        let mut key = Key::default();
+        random(&mut *key)?;
+        self.write_record(password, &key)?;
+        self.exists.store(true, Ordering::SeqCst);
+        self.hold(key, lasts);
+        Ok(())
+    }
+
+    /// Open the vault. `judge` hears whether `settings` are what
+    /// [`Vault::sign`] last signed, before anything can use the key.
+    pub fn unlock(
+        &self,
+        password: &Secret,
+        lasts: Duration,
+        settings: &[u8],
+        judge: impl FnOnce(bool),
+    ) -> Result<()> {
+        let key = self.read_record(password)?;
+        let signed = self.inner.get(SIGNATURE)?;
+        judge(signed.is_some_and(|s| s.expose() == tag(&key, settings)));
+        self.hold(key, lasts);
+        Ok(())
+    }
+
+    /// The tag over the settings file, made with a key only the password
+    /// leads to. Kept with [`Vault::keep_signature`] once the file is saved.
+    pub fn sign(&self, settings: &[u8]) -> Result<String> {
+        Ok(tag(&self.key()?, settings))
+    }
+
+    pub fn keep_signature(&self, tag: String) -> Result<()> {
+        self.inner.set(SIGNATURE, Secret::new(tag))
+    }
+
+    /// Whether a value is stored under `name`. Needs no password.
+    pub fn has(&self, name: &str) -> Result<bool> {
+        Ok(self.inner.get(name)?.is_some())
+    }
+
+    /// Wrap the same vault key under a new password. No value changes.
+    pub fn change_password(&self, current: &Secret, new: &Secret) -> Result<()> {
+        check_password(new)?;
+        let key = self.read_record(current)?;
+        self.write_record(new, &key)
+    }
+
+    /// Forget the key. `false`: there was none.
+    pub fn lock(&self) -> bool {
+        self.open.write().unwrap().take().is_some()
+    }
+
+    /// Change how long this unlock lasts, counted from when it began.
+    pub fn set_lifetime(&self, lasts: Duration) {
+        if let Some(open) = self.open.write().unwrap().as_mut() {
+            open.lasts = lasts;
+        }
+    }
+
+    /// Delete the password and with it the vault key. Values left behind
+    /// can never be read again.
+    pub fn destroy(&self) -> Result<()> {
+        self.lock();
+        self.inner.delete(SIGNATURE)?;
+        self.inner.delete(RECORD)?;
+        self.exists.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Encrypt a value that was stored before there was a password, moving
+    /// it from the entry `old` to `new`.
+    pub fn seal_plain(&self, old: &str, new: &str) -> Result<()> {
+        match self.inner.get(old)? {
+            Some(v) if !v.expose().starts_with(FORMAT) => {
+                self.set(new, v)?;
+                self.inner.delete(old)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn hold(&self, key: Key, lasts: Duration) {
+        *self.open.write().unwrap() = Some(Open {
+            key,
+            since_wall: Utc::now(),
+            since_mono: Instant::now(),
+            lasts,
+        });
+    }
+
+    fn key(&self) -> Result<Key> {
+        let open = self.open.read().unwrap();
+        open.as_ref()
+            .filter(|o| !o.over(Utc::now(), Instant::now()))
+            .map(|o| o.key.clone())
+            .ok_or_else(|| WardenError::Keychain("agentkeys is locked".into()))
+    }
+
+    fn write_record(&self, password: &Secret, key: &Key) -> Result<()> {
+        let mut salt = [0u8; 16];
+        random(&mut salt)?;
+        let wrapper = derive(password, &salt, self.kdf)?;
+        let (nonce, wrapped) = seal(&wrapper, RECORD_AAD, &**key)?;
+        let record = Record {
+            version: 1,
+            memory_kib: self.kdf.memory_kib,
+            passes: self.kdf.passes,
+            lanes: self.kdf.lanes,
+            salt: B64.encode(salt),
+            nonce: B64.encode(nonce),
+            key: B64.encode(wrapped),
+        };
+        let json = serde_json::to_string(&record).map_err(|_| damaged())?;
+        self.inner.set(RECORD, Secret::new(json))
+    }
+
+    fn read_record(&self, password: &Secret) -> Result<Key> {
+        let stored = self
+            .inner
+            .get(RECORD)?
+            .ok_or_else(|| invalid("no password is set yet"))?;
+        let r: Record = serde_json::from_str(stored.expose()).map_err(|_| damaged())?;
+        if r.version != 1 {
+            return Err(invalid(
+                "the password was saved by a newer agentkeys; update the app",
+            ));
+        }
+        let kdf = Kdf {
+            memory_kib: r.memory_kib,
+            passes: r.passes,
+            lanes: r.lanes,
+        };
+        // An edited entry must not make the app eat all memory.
+        if kdf.memory_kib > 1024 * 1024 || kdf.passes > 16 || kdf.lanes > 16 {
+            return Err(damaged());
+        }
+        let decode = |s: &str| B64.decode(s).map_err(|_| damaged());
+        let wrapper = derive(password, &decode(&r.salt)?, kdf)?;
+        let plain = open(&wrapper, RECORD_AAD, &decode(&r.nonce)?, &decode(&r.key)?)
+            .ok_or_else(|| invalid(WRONG_PASSWORD))?;
+        let mut key = Key::default();
+        if plain.len() != key.len() {
+            return Err(damaged());
+        }
+        key.copy_from_slice(&plain);
+        Ok(key)
+    }
+
+    /// The entries after the first that `head` says its value is spread over.
+    fn other_parts(name: &str, head: &str) -> Vec<String> {
+        let mut fields = head.strip_prefix(FORMAT).unwrap_or("").splitn(3, '.');
+        let count: usize = fields.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let generation = fields.next().unwrap_or("");
+        // '#' is in no secret's name, so a part can collide with no value.
+        (1..count.min(MAX_PARTS))
+            .map(|i| format!("{name}#{generation}.{i}"))
+            .collect()
+    }
+
+    /// Best effort: a part nothing points to is unreadable clutter.
+    fn drop_parts(&self, parts: &[String]) {
+        for part in parts {
+            if let Err(e) = self.inner.delete(part) {
+                tracing::warn!("could not delete an old part of a value: {e}");
+            }
+        }
+    }
+}
+
+impl KeychainStore for Vault {
+    fn set(&self, name: &str, value: Secret) -> Result<()> {
+        if !name.starts_with(SEALED) {
+            return self.inner.set(name, value);
+        }
+        let key = self.key()?;
+        if value.expose().len() > MAX_VALUE_BYTES {
+            return Err(invalid(&format!(
+                "this value is too long: at most {MAX_VALUE_BYTES} characters"
+            )));
+        }
+        let (nonce, sealed) = seal(&key, name.as_bytes(), value.expose().as_bytes())?;
+        let text = B64.encode([&nonce[..], &sealed].concat());
+        let chunks: Vec<&str> = text
+            .as_bytes()
+            .chunks(PART)
+            .map(|c| std::str::from_utf8(c).unwrap_or_default())
+            .collect();
+        let mut tag = [0u8; 8];
+        random(&mut tag)?;
+        let generation: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+        let head = format!("{FORMAT}{}.{generation}.{}", chunks.len(), chunks[0]);
+        // New parts under new names first, then the head that points to
+        // them: a failure on the way leaves the old value whole.
+        let old = self.inner.get(name)?;
+        let parts = Self::other_parts(name, &head);
+        let written = parts
+            .iter()
+            .zip(&chunks[1..])
+            .try_for_each(|(part, chunk)| self.inner.set(part, Secret::new((*chunk).to_string())))
+            .and_then(|()| self.inner.set(name, Secret::new(head)));
+        match (written, old) {
+            (Err(e), _) => {
+                self.drop_parts(&parts);
+                Err(e)
+            }
+            (Ok(()), Some(old)) => {
+                self.drop_parts(&Self::other_parts(name, old.expose()));
+                Ok(())
+            }
+            (Ok(()), None) => Ok(()),
+        }
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Secret>> {
+        if !name.starts_with(SEALED) {
+            return self.inner.get(name);
+        }
+        let key = self.key()?;
+        let Some(head) = self.inner.get(name)? else {
+            return Ok(None);
+        };
+        let mut fields = head
+            .expose()
+            .strip_prefix(FORMAT)
+            .ok_or_else(damaged)?
+            .splitn(3, '.');
+        let mut text = fields.nth(2).ok_or_else(damaged)?.to_string();
+        for part in Self::other_parts(name, head.expose()) {
+            text.push_str(self.inner.get(&part)?.ok_or_else(damaged)?.expose());
+        }
+        let bytes = B64.decode(text).map_err(|_| damaged())?;
+        let (nonce, sealed) = bytes.split_at_checked(24).ok_or_else(damaged)?;
+        let plain = open(&key, name.as_bytes(), nonce, sealed).ok_or_else(damaged)?;
+        let value = std::str::from_utf8(&plain).map_err(|_| damaged())?;
+        Ok(Some(Secret::new(value.to_string())))
+    }
+
+    fn delete(&self, name: &str) -> Result<()> {
+        let parts = if name.starts_with(SEALED) {
+            self.inner
+                .get(name)?
+                .map(|head| Self::other_parts(name, head.expose()))
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
+        self.inner.delete(name)?;
+        self.drop_parts(&parts);
+        Ok(())
+    }
+
+    fn list_names(&self) -> Result<Vec<String>> {
+        self.inner.list_names()
+    }
+}
+
+/// HMAC-SHA256 of the settings under a key derived from the vault key.
+fn tag(key: &Key, settings: &[u8]) -> String {
+    let hmac = |key: &[u8], data: &[u8]| {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes any length");
+        mac.update(data);
+        Zeroizing::new(mac.finalize().into_bytes().to_vec())
+    };
+    let derived = hmac(&**key, b"agentkeys settings v1");
+    hmac(&derived, settings)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn check_password(password: &Secret) -> Result<()> {
+    if password.expose().chars().count() < MIN_PASSWORD {
+        return Err(invalid(&format!(
+            "use a password of at least {MIN_PASSWORD} characters"
+        )));
+    }
+    Ok(())
+}
+
+fn derive(password: &Secret, salt: &[u8], kdf: Kdf) -> Result<Key> {
+    let failed = |_| WardenError::Keychain("could not derive a key from the password".into());
+    let params = Params::new(kdf.memory_kib, kdf.passes, kdf.lanes, Some(32)).map_err(failed)?;
+    let mut memory = vec![Block::default(); params.block_count()];
+    let mut key = Key::default();
+    let done = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into_with_memory(password.expose().as_bytes(), salt, &mut *key, &mut memory);
+    memory.iter_mut().for_each(Zeroize::zeroize);
+    done.map_err(failed)?;
+    Ok(key)
+}
+
+/// Encrypt under a fresh random nonce.
+fn seal(key: &Key, aad: &[u8], plain: &[u8]) -> Result<([u8; 24], Vec<u8>)> {
+    let mut nonce = [0u8; 24];
+    random(&mut nonce)?;
+    let cipher = XChaCha20Poly1305::new((&**key).into());
+    let sealed = cipher
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad })
+        .map_err(|_| WardenError::Keychain("could not encrypt the value".into()))?;
+    Ok((nonce, sealed))
+}
+
+/// `None`: wrong key, or the data or its name is not what was sealed.
+fn open(key: &Key, aad: &[u8], nonce: &[u8], sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    if nonce.len() != 24 {
+        return None;
+    }
+    XChaCha20Poly1305::new((&**key).into())
+        .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad })
+        .ok()
+        .map(Zeroizing::new)
+}
+
+fn random(bytes: &mut [u8]) -> Result<()> {
+    getrandom::fill(bytes).map_err(|e| WardenError::Keychain(e.to_string()))
+}
+
+fn invalid(message: &str) -> WardenError {
+    WardenError::Validation(message.into())
+}
+
+fn damaged() -> WardenError {
+    WardenError::Keychain(
+        "a stored value cannot be read; the user must enter the secret again in agentkeys".into(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcp_warden_core::keychain::memory::InMemoryKeychain;
+
+    const CHEAP: Kdf = Kdf {
+        memory_kib: 8,
+        passes: 1,
+        lanes: 1,
+    };
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    fn vault() -> (Vault, Arc<InMemoryKeychain>) {
+        let kc = Arc::new(InMemoryKeychain::new());
+        let vault = Vault::new(kc.clone(), CHEAP).unwrap();
+        vault
+            .create(&Secret::new("long enough pw".into()), HOUR)
+            .unwrap();
+        (vault, kc)
+    }
+
+    fn raw(kc: &InMemoryKeychain, name: &str) -> String {
+        kc.get(name).unwrap().unwrap().expose().to_string()
+    }
+
+    #[test]
+    fn either_clock_ends_the_unlock() {
+        let open = Open {
+            key: Key::default(),
+            since_wall: Utc::now(),
+            since_mono: Instant::now(),
+            lasts: HOUR,
+        };
+        let (wall, mono) = (open.since_wall, open.since_mono);
+        assert!(!open.over(wall, mono));
+        // Slept: only the wall clock moved. Clock turned back: only the
+        // monotonic one did.
+        assert!(open.over(wall + HOUR, mono));
+        assert!(open.over(wall - HOUR, mono + HOUR));
+    }
+
+    #[test]
+    fn long_values_are_split_to_fit_windows() {
+        let (vault, kc) = vault();
+        for len in [1, 860, 1000, 4000, MAX_VALUE_BYTES] {
+            let value = "k".repeat(len);
+            vault.set("secret/a", Secret::new(value.clone())).unwrap();
+            assert_eq!(vault.get("secret/a").unwrap().unwrap().expose(), value);
+            let head = raw(&kc, "secret/a");
+            let mut all = vec![head.clone()];
+            all.extend(
+                Vault::other_parts("secret/a", &head)
+                    .iter()
+                    .map(|p| raw(&kc, p)),
+            );
+            for entry in all {
+                assert!(entry.encode_utf16().count() * 2 <= 2560, "{len}");
+            }
+        }
+        let parts = Vault::other_parts("secret/a", &raw(&kc, "secret/a"));
+        assert!(!parts.is_empty());
+        // A shorter value, and then none, leave no part behind.
+        vault.set("secret/a", Secret::new("short".into())).unwrap();
+        assert!(parts.iter().all(|p| kc.get(p).unwrap().is_none()));
+        let err = vault
+            .set("secret/a", Secret::new("k".repeat(MAX_VALUE_BYTES + 1)))
+            .unwrap_err();
+        assert!(err.to_string().contains("too long"), "{err}");
+        assert_eq!(vault.get("secret/a").unwrap().unwrap().expose(), "short");
+        vault.delete("secret/a").unwrap();
+        assert!(kc.get("secret/a").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_value_is_bound_to_its_name_and_never_sealed_the_same_way_twice() {
+        let (vault, kc) = vault();
+        vault.set("secret/a", Secret::new("value".into())).unwrap();
+        let first = raw(&kc, "secret/a");
+        vault.set("secret/a", Secret::new("value".into())).unwrap();
+        assert_ne!(first, raw(&kc, "secret/a"));
+        kc.set("secret/b", Secret::new(first)).unwrap();
+        assert!(vault.get("secret/b").is_err());
+        // A value written past the vault is not taken for a secret's.
+        kc.set("secret/c", Secret::new("plain".into())).unwrap();
+        assert!(vault.get("secret/c").is_err());
+        // Other entries pass through, locked or not.
+        vault.lock();
+        vault.set("stamp/x", Secret::new("as is".into())).unwrap();
+        assert_eq!(raw(&kc, "stamp/x"), "as is");
+        let err = vault.get("secret/a").unwrap_err().to_string();
+        assert!(err.contains("locked") && !err.contains("secret/"), "{err}");
+        assert!(vault.set("secret/a", Secret::new("v".into())).is_err());
+    }
+
+    /// How long an unlock takes with the real parameters:
+    /// `cargo test --release -p agentkeys-broker -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "slow in debug builds; a measurement"]
+    fn default_cost() {
+        let start = Instant::now();
+        derive(&Secret::new("password".into()), &[1; 16], Kdf::default()).unwrap();
+        println!("argon2id: {:?}", start.elapsed());
+    }
+}

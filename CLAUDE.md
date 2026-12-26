@@ -31,18 +31,40 @@ what it does. The layers:
   it, in small additions. Remote `upstream` is `ermoluk/mcp-warden`.
 - `broker/`: `book.rs` secrets, roles and grants (turned into presets, so
   mcp-warden still makes every decision); `broker.rs` their one owner;
-  `approvals.rs` open questions; `server.rs` the one local HTTP MCP server;
-  `keychain.rs` the OS store under the service name `agentkeys`.
+  `vault.rs` the password and the encryption of stored values;
+  `approvals.rs` open questions, in the app and in an agent's terminal;
+  `server.rs` the one local HTTP MCP server; `keychain.rs` the OS store
+  under the service name `agentkeys`.
 - `app/`: the Tauri app, a workspace of its own. Its screens are plain
   HTML, CSS and JavaScript in `app/ui/`, with no build step.
 
-Rules of the fork, on top of the invariants below:
+Rules of the fork, on top of the invariants below (where they differ, these
+win for `broker/` and `app/`):
 
 - Roles belong to `broker/` and `app/` only. They serve one person on one
   computer: no accounts, no sync, no team features.
 - No command of the app returns a secret value, and no tool offered to an
   agent does (`get_secret_for_env` stays off).
-- Questions are answered only in the app's process, never over the network.
+- Vetted RustCrypto crates (`argon2`, `chacha20poly1305`) are allowed for
+  the vault only. No other cryptography of our own, and no home-made
+  primitive or mode anywhere.
+- Values of `secret/*` entries are encrypted under a random vault key,
+  wrapped by a key derived from the person's password. The vault key is the
+  one secret kept in memory between calls, only until the unlock ends.
+- A value is sealed to its name and to where it may go (address, how it is
+  sent, project, paths, `always_ask`). The settings file also carries a tag
+  under a key derived from the vault key, checked at unlock.
+- While locked no secret is used and nothing is approved, viewed or changed.
+- The password is typed only in the app's own window: never in a terminal,
+  never over MCP.
+- A question is answered in the app's process. It may also be answered over
+  the agent's own MCP session (form elicitation with no fields) when the
+  role allows terminal answers, the secret is not `always_ask` and the
+  terminal text holds all the data; never
+  over any other network path. A cancel, an error or a decline within a
+  second is not an answer.
+- A call's query and body are shown in the question and never written to
+  the audit log or any file.
 - The server listens on loopback only, needs a role token, checks `Host` and
   refuses any `Origin`.
 - Text from an agent goes into the screens as text, never as HTML, and an
@@ -50,6 +72,21 @@ Rules of the fork, on top of the invariants below:
 - A settings file changed outside the app serves nobody until accepted.
 - `cargo test --workspace` covers `core/`, `src/` and `broker/`. The app is
   checked with `cargo clippy --manifest-path app/Cargo.toml`.
+
+Limits, to be stated honestly:
+
+- A program running as the person that has a role's token can open its own
+  session and answer that role's terminal questions itself. So can a client
+  set up to accept elicitations automatically (a hook, for example). Secrets
+  marked `always_ask` are therefore asked in the app only, and a role's
+  terminal switch turns the terminal off.
+- The encryption protects values in the credential store, for example
+  against a program that reads it. It does not protect against a program
+  that can read this app's memory while it is unlocked, or that replaces the
+  app to catch the password.
+- Whoever can write the credential store and the settings file can still put
+  back an older pair of both, or delete the password entry so that the person
+  sets a new one over settings they did not check.
 
 ## Tech stack
 
@@ -146,7 +183,8 @@ abstraction is the product.
 
 ## What NOT to do
 
-- Do **not** implement your own crypto. Use the OS keychain.
+- Do **not** implement your own crypto. Use the OS keychain. (The fork's
+  vault adds vetted crates on top of it; see the fork's rules.)
 - Do **not** add cloud sync, even as opt-in, in the OSS binary. Hosted
   services are a separate (closed-source) product.
 - Do **not** add multi-user or team features. Roles for one person's agents

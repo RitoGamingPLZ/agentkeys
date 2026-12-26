@@ -1,12 +1,20 @@
-"use strict";
+name: [s.name, (s.description || s.always_ask || s.has_value === false) && h("use strict";
 
+const shell = document.getElementById("shell");
 const view = document.getElementById("view");
 const notices = document.getElementById("notices");
-const dialog = document.getElementById("dialog");
+const panel = document.getElementById("panel");
+const commands = document.getElementById("commands");
+const searchBox = document.getElementById("search");
 let state = null;
 let tab = "secrets";
-/** When each question was first shown here, for the delay on its answers. */
-const seen = new Map();
+/** The tab the page is built for. */
+let built = null;
+let query = "";
+/** The notice of each open question, kept so it is not rebuilt. */
+const shownNotices = new Map();
+let noticeKeys = "";
+let failure = "";
 
 /** Addresses come from this list or from the person, never from an agent:
  *  a wrong one would send the secret to someone else. */
@@ -35,125 +43,480 @@ const KINDS = [
   ["Trusted", { read: "allow", write: "allow" }, "Never asks you"],
   ["Nothing", { read: "off", write: "off" }, "No access"],
 ];
+const STAY = [[60, "1 hour"], [480, "8 hours"], [1440, "24 hours"], [7200, "5 days"]];
+
+const PAGES = {
+  secrets: ["Secrets", "The keys your agents may use. An agent never sees a value.", secretsPage],
+  roles: ["Roles", "One role for each agent job in a project. An agent gets only what its role allows.", rolesPage],
+  activity: ["Activity", "The last 200 calls. Values, search terms and sent data are never recorded.", activityPage],
+  settings: ["Settings", "Locking, your password and where things are.", settingsPage],
+};
+
+/* ---- the page ---- */
+
+let asked = 0;
+let expiry = 0;
 
 async function refresh() {
-  state = await invoke("overview");
+  const n = ++asked;
+  const next = await invoke("overview");
+  if (n !== asked) return;
+  state = next;
+  clearTimeout(expiry);
+  const open = state.ready && state.vault === "unlocked";
+  if (!open) {
+    // Nothing typed or listed stays in the page while it is locked.
+    closePanel();
+    shell.hidden = true;
+    view.replaceChildren();
+    notices.replaceChildren();
+    searchBox.replaceChildren();
+    for (const id of shownNotices.keys()) dropNotice(id);
+    built = null;
+    query = failure = noticeKeys = "";
+    showLock(state);
+    return;
+  }
+  hideLock();
+  shell.hidden = false;
+  const left = new Date(state.unlocked_until) - Date.now();
+  if (left > 0) expiry = setTimeout(refresh, left + 500);
   render();
 }
 
+/** The page, built once for each tab and then only updated, so that a
+ *  change does not take away what is being typed. */
+let update = () => {};
+
 function render() {
+  const focused = document.activeElement?.dataset?.key;
   document.querySelectorAll("nav [data-tab]").forEach((b) => {
     if (b.dataset.tab === tab) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   });
-  const pause = document.getElementById("pause");
-  pause.textContent = state.paused ? "Resume agents" : "Pause all agents";
-  pause.disabled = !state.ready;
+  document.getElementById("until").textContent = state.unlocked_until ? `Unlocked until ${when(state.unlocked_until)}` : "";
+  if (built !== tab) {
+    built = tab;
+    query = failure = "";
+    const [title, subtitle, page] = PAGES[tab];
+    document.getElementById("title").textContent = title;
+    document.getElementById("subtitle").textContent = subtitle;
+    view.replaceChildren();
+    searchBox.replaceChildren();
+    update = page();
+  }
+  renderCommands();
   renderNotices();
-  if (tab === "activity") return activityTab();
-  view.replaceChildren(...{ secrets: secretsTab, roles: rolesTab, settings: settingsTab }[tab]());
+  update();
+  if (focused && !panel.open && !document.activeElement?.dataset?.key) focusKey(focused);
+}
+
+function focusKey(key) {
+  [...document.querySelectorAll("[data-key]")].find((el) => el.dataset.key === key)?.focus();
+}
+
+function command(key, iconName, label, onclick, props = {}) {
+  return h("button", { type: "button", className: "command", "data-key": `cmd:${key}`, onclick, ...props }, icon(iconName), label);
+}
+
+function renderCommands() {
+  commands.replaceChildren(...[
+    tab === "secrets" && command("add", "plus", "Add secret", () => secretPanel(null)),
+    tab === "roles" && command("add", "plus", "Add role", () => rolePanel()),
+    tab !== "settings" && command("refresh", "refresh", "Refresh", () => run(async () => {})),
+    command("pause", state.paused ? "play" : "pause", state.paused ? "Resume agents" : "Pause agents",
+      () => run(() => invoke("set_paused", { paused: !state.paused }))),
+    command("lock", "lock", "Lock now", () => run(() => invoke("lock"))),
+  ].filter(Boolean));
+}
+
+function when(time) {
+  const d = new Date(time);
+  const today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString([], today ? { timeStyle: "short" } : { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+async function run(fn) {
+  failure = "";
+  try {
+    await fn();
+  } catch (e) {
+    failure = String(e);
+  }
+  await refresh();
 }
 
 /* ---- notices ---- */
 
-function notice(...children) {
-  return h("div", { className: "notice" }, ...children);
+function notice(kind, ...children) {
+  return h("div", { className: `notice ${kind}` }, icon(kind === "info" ? "info" : "warn"),
+    h("div", { className: "notice-body" }, ...children));
+}
+
+function dropNotice(id) {
+  shownNotices.get(id).done?.();
+  shownNotices.delete(id);
 }
 
 function renderNotices() {
   const out = [];
-  if (state.problem) {
-    out.push(notice(
-      h("p", {}, state.problem),
-      !state.ready && h("button", { onclick: () => run(() => invoke("retry")) }, "Try again"),
-    ));
-  }
-  if (state.paused) out.push(notice(h("p", {}, "All agents are paused. They get nothing until you resume.")));
+  const keys = [];
+  const add = (key, el) => {
+    keys.push(key);
+    out.push(el);
+  };
+  if (failure) add(`failure ${failure}`, notice("error", h("p", {}, failure)));
+  if (state.problem) add("problem", notice("warning", h("p", {}, state.problem)));
+  if (state.paused) add("paused", notice("warning", h("p", {}, "All agents are paused. They get nothing until you resume.")));
   if (state.changed_outside) {
-    out.push(notice(
+    add("outside", notice("warning",
       h("p", {}, h("b", {}, "Your settings file was changed outside this app.")),
-      h("p", {}, "Agents get nothing until you decide. Look through Secrets and Roles below: this is what the file says now. Accept only if you made the change."),
-      h("button", { onclick: () => run(() => invoke("accept_outside_change")) }, "I made this change, accept it"),
-    ));
+      h("p", {}, "Agents get nothing until you decide. Look through Secrets and Roles: they show what the file says now. Accept only if you made the change."),
+      h("button", { type: "button", "data-key": "accept", onclick: () => run(() => invoke("accept_outside_change")) }, "I made this change, accept it")));
   }
   const open = new Set(state.pending.map((q) => q.id));
-  for (const id of seen.keys()) if (!open.has(id)) seen.delete(id);
+  for (const id of shownNotices.keys()) if (!open.has(id)) dropNotice(id);
   for (const q of state.pending) {
-    if (!seen.has(q.id)) seen.set(q.id, Date.now());
-    out.push(q.kind === "call" ? callNotice(q) : accessNotice(q));
+    if (q.kind === "unlock") continue;
+    if (!shownNotices.has(q.id)) shownNotices.set(q.id, q.kind === "call" ? callNotice(q) : accessNotice(q));
+    const el = shownNotices.get(q.id);
+    el.note?.(q);
+    add(`q${q.id}`, el);
   }
+  // Answers may have moved under the pointer: make them wait again.
+  const now = keys.join("|");
+  if (now === noticeKeys) return;
+  noticeKeys = now;
   notices.replaceChildren(...out);
+  armAll();
 }
 
 function callNotice(q) {
-  return notice(
+  const terminal = h("p", { className: "dim" }, "You can also answer this in the agent's terminal.");
+  const left = h("p", { className: "dim" });
+  const el = notice("info",
     h("p", {}, h("b", {}, callText(q)), " wants to use ", h("b", {}, q.secret), ":"),
-    h("pre", {}, q.summary),
-    h("p", { className: "dim" }, "Search terms and data the agent sends are not shown here."),
-    answers(q, seen.get(q.id), refresh),
-  );
+    agentText(q.summary),
+    ...sentData(q),
+    terminal,
+    answers(q, refresh),
+    left);
+  const timer = countdown(left, q.expires_at, "Denied");
+  el.note = (now) => (terminal.hidden = !now.in_terminal);
+  el.done = () => clearInterval(timer);
+  return el;
 }
 
 function accessNotice(q) {
   const role = state.roles.find((r) => r.id === q.role);
-  const dismiss = () => run(() => invoke("answer", { id: q.id, answer: "deny" }));
-  return notice(
+  return notice("info",
     h("p", {}, h("b", {}, callText(q)), " asks for access to ", h("b", {}, q.service), "."),
-    h("pre", {}, q.reason),
-    h(
-      "div",
-      { className: "row" },
-      h("button", { onclick: () => secretDialog(null, q) }, "Add a secret"),
-      role && h("button", { onclick: () => grantsDialog(role) }, "Change this role"),
+    agentText(q.reason),
+    h("div", { className: "row" },
+      h("button", { type: "button", "data-key": `want:${q.id}`, onclick: () => secretPanel(null, q) }, "Add a secret"),
+      role && h("button", { type: "button", onclick: () => rolePanel(state.roles.find((r) => r.id === q.role)) }, "Change this role"),
       h("span", { className: "grow" }),
-      h("button", { onclick: dismiss }, "Done"),
-    ),
-  );
+      h("button", { type: "button", onclick: () => run(() => invoke("answer", { id: q.id, answer: "deny" })) }, "Done")));
 }
 
-/* ---- secrets ---- */
+/* ---- lists ---- */
 
-function secretsTab() {
-  const add = h("button", { className: "primary", disabled: !state.ready, onclick: () => secretDialog(null) }, "Add secret");
-  const out = [head("Secrets", "The keys your agents may use. An agent never sees the value.", add)];
-  if (!state.secrets.length) {
-    out.push(h("div", { className: "empty" }, h("p", {}, "No secrets yet. Add the first one, then make a role that may use it.")));
-    return out;
+function searchInput(label) {
+  const el = input({ type: "search", placeholder: label, "aria-label": label, "data-key": "search" });
+  el.addEventListener("input", () => {
+    query = el.value.trim().toLowerCase();
+    update();
+  });
+  searchBox.replaceChildren(h("div", { className: "search" }, icon("search"), el));
+}
+
+function matches(...texts) {
+  return !query || texts.join(" ").toLowerCase().includes(query);
+}
+
+function empty(title, text) {
+  return h("div", { className: "card empty" }, h("h2", {}, title), h("p", { className: "dim" }, text));
+}
+
+/** A details list. Each row opens with a click anywhere on it, or with
+ *  Enter on its name. Arrow keys move between rows. */
+function list(label, columns, rows) {
+  const el = h("table", { className: `list ${label}`, "aria-label": label },
+    h("thead", {}, h("tr", {}, columns.map((c) => h("th", { scope: "col" }, c)))),
+    h("tbody", {}, rows.map(({ key, open, name, cells }) => {
+      const button = h("button", { type: "button", className: "rowname", "data-key": key, title: name[0] }, name[0]);
+      return h("tr", { className: "clickable", onclick: () => open(button) },
+        h("td", {}, button, name[1]),
+        cells.map((c) => h("td", { title: typeof c === "string" ? c : "" }, c)));
+    })));
+  el.addEventListener("keydown", (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    const all = [...el.querySelectorAll(".rowname")];
+    const next = all[all.indexOf(document.activeElement) + step];
+    if (next) {
+      e.preventDefault();
+      next.focus();
+    }
+  });
+  return h("div", { className: "card table" }, el);
+}
+
+function usedBy(secret) {
+  return state.roles.filter((r) => secret in r.grants).map((r) => r.id);
+}
+
+function secretsPage() {
+  searchInput("Search secrets");
+  return () => {
+    if (!state.secrets.length) {
+      view.replaceChildren(empty("No secrets yet", "Add your first key with \"Add secret\". Then make a role that may use it."));
+      return;
+    }
+    const found = state.secrets
+      .filter((s) => matches(s.name, s.description, s.base_url, s.project ?? "global"))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    view.replaceChildren(found.length
+      ? list("Secrets", ["Name", "Scope", "Address", "Used by"], found.map((s) => ({
+        key: `secret:${s.name}`,
+        open: () => secretPanel(state.secrets.find((x) => x.name === s.name)),
+        name: [s.name, (s.description || s.always_ask) && h("div", { className: "sub", title: s.description ?? "" },
+          s.has_value === false && h("span", { className: "tag" }, "Enter value again"),
+          s.always_ask && h("span", { className: "tag" }, "Always asks"), s.description)],
+        cells: [s.project ?? "Global", s.base_url, usedBy(s.name).join(", ") || "No role yet"],
+      })))
+      : empty("Nothing found", "No secret matches your search."));
+  };
+}
+
+function accessSummary(r) {
+  const words = { off: "", ask: "ask", allow: "yes" };
+  return Object.entries(r.grants).map(([name, g]) => {
+    const bits = [words[g.read] && `read ${words[g.read]}`, words[g.write] && `change ${words[g.write]}`].filter(Boolean);
+    return bits.length ? `${name} (${bits.join(", ")})` : null;
+  }).filter(Boolean).join(", ") || "No access";
+}
+
+function rolesPage() {
+  searchInput("Search roles");
+  return () => {
+    if (!state.roles.length) {
+      view.replaceChildren(empty("No roles yet", "A role is one agent job in a project. Example: project shop, role builder."));
+      return;
+    }
+    const found = state.roles
+      .filter((r) => matches(r.id, accessSummary(r)))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    view.replaceChildren(found.length
+      ? list("Roles", ["Name", "Project", "Access", "Terminal answers"], found.map((r) => ({
+        key: `role:${r.id}`,
+        open: () => rolePanel(state.roles.find((x) => x.id === r.id)),
+        name: [r.name],
+        cells: [r.project, accessSummary(r), r.terminal ? "On" : "Off"],
+      })))
+      : empty("Nothing found", "No role matches your search."));
+  };
+}
+
+/* ---- activity ---- */
+
+const DECISIONS = {
+  approved: "You allowed it", auto: "Allowed by role", windowed: "Within your 15 min",
+  denied: "You denied it", timeout: "No answer", refused: "Not allowed", failed: "Could not ask",
+};
+
+/** At most three lines; the rest shows on hover. */
+function clamped(text) {
+  return h("div", { className: "clamp", title: text }, text);
+}
+
+function activityPage() {
+  return async () => {
+    const events = await invoke("activity").catch(() => []);
+    if (tab !== "activity" || state.vault !== "unlocked") return;
+    view.replaceChildren(events.length
+      ? h("div", { className: "card table" }, h("table", { className: "list Activity", "aria-label": "Activity" },
+        h("thead", {}, h("tr", {}, ["Time", "Role", "Secret", "Call", "Decision"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, events.map((e) => h("tr", {},
+          h("td", {}, new Date(e.created_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })),
+          h("td", {}, clamped(e.session ?? ""), h("div", { className: "sub", title: e.client ?? "" }, e.client ?? "")),
+          h("td", {}, clamped(e.preset)),
+          h("td", {}, clamped(e.summary)),
+          h("td", {}, DECISIONS[e.decision] ?? "Waiting"))))))
+      : empty("Nothing yet", "No agent has used a secret."));
+  };
+}
+
+/* ---- settings ---- */
+
+function section(title, ...children) {
+  return h("section", { className: "card section" }, h("h2", {}, title), ...children);
+}
+
+function settingsPage() {
+  const until = h("p", { className: "dim" });
+  const stay = STAY.map(([minutes, label]) => {
+    const radio = h("input", { type: "radio", name: "stay", value: String(minutes), "data-key": `stay:${minutes}`,
+      onchange: () => run(() => invoke("set_unlock_minutes", { minutes })) });
+    return h("label", { className: "check" }, radio, label);
+  });
+  const current = passwordInput("current-password");
+  const next = passwordInput("new-password");
+  const again = passwordInput("new-password");
+  const message = h("p", { role: "status" });
+  const change = h("button", { "data-key": "change" }, "Change password");
+  const password = h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    const [old, fresh, repeat] = [current.value, next.value, again.value];
+    const say = (text, bad) => {
+      message.textContent = text;
+      message.className = bad ? "bad" : "good";
+    };
+    if ([...fresh].length < 10) return say("Use at least 10 characters for the new password.", true);
+    if (fresh !== repeat) return say("The two new passwords are not the same.", true);
+    current.value = next.value = again.value = "";
+    change.disabled = true;
+    say("Changing...");
+    try {
+      await invoke("change_password", { current: old, new: fresh });
+      say("Password changed.");
+    } catch (err) {
+      say(String(err), true);
+    }
+    change.disabled = false;
+  } },
+  h("label", {}, "Current password", current),
+  h("label", {}, "New password ", h("span", { className: "dim" }, "At least 10 characters"), next),
+  h("label", {}, "Type the new password again", again),
+  message, change);
+  const auto = h("input", { type: "checkbox", role: "switch", className: "switch", "data-key": "auto",
+    onchange: () => run(() => invoke("set_autostart", { on: auto.checked })) });
+  const folder = h("code");
+  const url = h("code");
+  const version = h("p", { className: "dim" });
+  view.replaceChildren(
+    section("Lock",
+      h("fieldset", {}, h("legend", {}, "Stay unlocked for"), h("div", { className: "choices" }, stay)),
+      h("p", { className: "dim" }, "Counted from when you unlock. Closing and starting agentkeys again locks it."),
+      until,
+      h("button", { type: "button", "data-key": "locknow", onclick: () => run(() => invoke("lock")) }, icon("lock"), "Lock now")),
+    section("Password", password),
+    section("Start",
+      h("label", { className: "check" }, auto, "Start agentkeys when I log in"),
+      h("p", { className: "dim" }, "Agents can use your secrets only while agentkeys runs. Closing the window keeps it running in the tray.")),
+    section("Where things are",
+      h("p", {}, "Secret values: encrypted, in this computer's credential store, under the name agentkeys."),
+      h("p", {}, "Roles and activity: ", folder),
+      h("p", {}, "Agents connect to: ", url),
+      version));
+  return () => {
+    until.textContent = state.unlocked_until ? `Unlocked until ${when(state.unlocked_until)}.` : "";
+    for (const label of stay) {
+      const radio = label.querySelector("input");
+      radio.checked = Number(radio.value) === state.unlock_minutes;
+    }
+    auto.checked = state.autostart;
+    folder.textContent = state.folder;
+    url.textContent = state.url;
+    version.textContent = `agentkeys ${state.version}, built on mcp-warden (Apache-2.0)`;
+  };
+}
+
+/* ---- the side panel ---- */
+
+/** Where the focus goes when the panel closes. */
+let returnTo = null;
+
+function openPanel(title, { body, footer, onSubmit }) {
+  if (!panel.open) {
+    const from = document.activeElement;
+    returnTo = { el: from, key: from?.dataset?.key };
   }
-  for (const project of [null, ...projects()]) {
-    const list = state.secrets.filter((s) => (s.project ?? null) === project);
-    if (!list.length) continue;
-    out.push(h("h3", {}, project === null ? "Global: any project" : `Only for ${project}`));
-    out.push(h("div", {}, list.map(secretRow)));
-  }
-  return out;
+  const close = h("button", { type: "button", className: "icononly", "aria-label": "Close", onclick: closePanel }, icon("close"));
+  const form = h("form", { onsubmit: (e) => {
+    e.preventDefault();
+    onSubmit?.();
+  } },
+  h("div", { className: "panel-head" }, h("h2", { id: "panel-title" }, title), close),
+  h("div", { className: "panel-body" }, ...body.filter(Boolean)),
+  footer && h("div", { className: "panel-foot" }, ...footer.filter(Boolean)));
+  panel.replaceChildren(form);
+  panel.setAttribute("aria-labelledby", "panel-title");
+  if (!panel.open) panel.showModal();
+  const first = panel.querySelector(".panel-body :is(input, select, textarea):not(:disabled)");
+  (first ?? close).focus();
 }
 
-function secretRow(s) {
-  const users = state.roles.filter((r) => s.name in r.grants).map((r) => r.id);
-  return h(
-    "div",
-    { className: "item" },
-    h(
-      "div",
-      { className: "what" },
-      h("div", {}, h("b", {}, s.name), s.description ? ` ${s.description}` : ""),
-      h("div", { className: "dim" }, s.base_url),
-      h("div", { className: "dim" }, users.length ? `Used by ${users.join(", ")}` : "No role may use it yet"),
-    ),
-    h("button", { onclick: () => secretDialog(s) }, "Edit"),
-  );
+function closePanel() {
+  if (panel.open) panel.close();
+  // Nothing typed or shown in a panel stays behind.
+  panel.replaceChildren();
 }
 
-function secretDialog(s, wanted) {
+panel.addEventListener("close", () => {
+  if (panel.open) return;
+  panel.replaceChildren();
+  if (returnTo?.el?.isConnected) returnTo.el.focus();
+  else if (returnTo?.key) focusKey(returnTo.key);
+});
+
+/** A panel with one main action and, maybe, a delete that asks once more. */
+function editPanel(title, { action, act, body, remove }) {
+  const error = h("p", { className: "bad", role: "alert" });
+  const attempt = async (button, fn) => {
+    error.textContent = "";
+    button.disabled = true;
+    try {
+      const next = await fn();
+      if (!panel.contains(button)) return;
+      if (typeof next === "function") {
+        await refresh();
+        next();
+      } else {
+        closePanel();
+        await refresh();
+        focusKey(returnTo?.key);
+        // What was opened may be gone now.
+        if (document.activeElement === document.body) focusKey("cmd:add");
+      }
+    } catch (e) {
+      error.textContent = String(e);
+      button.disabled = false;
+      error.scrollIntoView({ block: "nearest" });
+    }
+  };
+  const go = h("button", { className: "primary" }, action);
+  const cancel = h("button", { type: "button", onclick: closePanel }, "Cancel");
+  const del = remove && h("button", { type: "button", className: "danger", onclick: () => {
+    normal.hidden = true;
+    confirm.hidden = false;
+    keep.focus();
+  } }, remove.label);
+  const normal = h("div", { className: "row" }, go, cancel, h("span", { className: "grow" }), del);
+  const keep = h("button", { type: "button", onclick: () => {
+    confirm.hidden = true;
+    normal.hidden = false;
+    del.focus();
+  } }, "Keep it");
+  const yes = h("button", { type: "button", className: "destroy", onclick: () => attempt(yes, remove.act) }, "Delete it now");
+  const confirm = remove && h("div", { className: "confirm", hidden: true },
+    h("p", {}, remove.warning), h("div", { className: "row" }, yes, keep));
+  openPanel(title, {
+    body: [...body, error],
+    footer: [normal, confirm],
+    onSubmit: () => attempt(go, act),
+  });
+}
+
+function secretPanel(s, wanted) {
   const isNew = !s;
   const guess = wanted && SERVICES.find(([label]) => wanted.service.toLowerCase().includes(label.split(" ")[0].toLowerCase()));
   const send = s?.send ?? { type: "bearer" };
   const f = {
-    name: input({ value: s?.name ?? "", disabled: !isNew, placeholder: "github" }),
+    name: input({ value: s?.name ?? "", disabled: !isNew, placeholder: "github", required: true }),
     description: input({ value: s?.description ?? "", placeholder: "Issues and pull requests" }),
-    base_url: input({ value: s?.base_url ?? "", placeholder: "https://api.example.com" }),
-    value: input({ type: "password", autocomplete: "off", placeholder: isNew ? "" : "Leave empty to keep the stored value" }),
+    base_url: input({ value: s?.base_url ?? "", placeholder: "https://api.example.com", required: true }),
+    value: input({ type: "password", autocomplete: "off", required: isNew || s.has_value === false, placeholder: isNew ? "" : s.has_value === false ? "Enter the value again" : "Leave empty to keep the stored value" }),
     project: projectInput(s?.project ?? "", "Empty: global"),
     paths: h("textarea", { value: (s?.paths ?? []).join("\n"), spellcheck: false, placeholder: "/repos/.*" }),
     always_ask: h("input", { type: "checkbox", checked: s?.always_ask ?? false }),
@@ -212,25 +575,41 @@ function secretDialog(s, wanted) {
     });
     f.value.value = "";
   };
-  form(isNew ? "Add secret" : `Edit ${s.name}`, "Save", save, [
-    wanted?.url && h("p", { className: "dim" }, `The agent gave this address: ${wanted.url}. Check it yourself before you use it: the secret will be sent there.`),
-    isNew && h("label", {}, "Service", service),
-    h("div", { className: "two" },
-      h("label", {}, "Name", f.name),
-      h("label", {}, "Project", f.project)),
-    h("label", {}, "Secret value", f.value),
-    h("label", {}, "API address ", h("span", { className: "dim" }, "The secret is sent only here."), f.base_url),
-    h("label", {}, "What it is for ", h("span", { className: "dim" }, "Agents see this."), f.description),
-    h("details", {},
-      h("summary", {}, "More options"),
-      h("label", {}, "How the API expects it", f.how),
-      h("div", { className: "two" }, nameLabel, prefixLabel),
-      h("label", {}, "Allowed paths ", h("span", { className: "dim" }, "One pattern per line. Empty: every path."), f.paths),
-      h("label", { className: "check" }, f.always_ask, "Always ask me, for every role and every call")),
-  ], !isNew && {
-    label: "Delete secret",
-    sure: "Delete it now",
-    act: () => invoke("delete_secret", { name: s.name }),
+
+  const users = isNew ? [] : usedBy(s.name);
+  editPanel(isNew ? "Add secret" : s.name, {
+    action: "Save",
+    act: save,
+    body: [
+      wanted && h("div", { className: "notice info" }, icon("info"), h("div", { className: "notice-body" },
+        h("p", {}, `${callText(wanted)} asks for ${wanted.service}.`),
+        wanted.url && h("p", {}, "The agent gave this address. Check it yourself before you use it: the secret will be sent there."),
+        wanted.url && agentText(wanted.url))),
+      isNew && h("label", {}, "Service", service),
+      h("div", { className: "two" },
+        h("label", {}, "Name", f.name),
+        h("label", {}, "Project ", f.project)),
+      h("label", {}, "Secret value", f.value),
+      h("label", {}, "API address ", h("span", { className: "dim" }, "The secret is sent only here."), f.base_url),
+      h("label", {}, "What it is for ", h("span", { className: "dim" }, "Agents see this."), f.description),
+      h("label", { className: "check" }, f.always_ask, "Always ask me, for every role and every call"),
+      h("p", { className: "dim indent" }, "These questions are asked only in this app, never in a terminal."),
+      h("details", {},
+        h("summary", {}, "More options"),
+        h("label", {}, "How the API expects it", f.how),
+        h("div", { className: "two" }, nameLabel, prefixLabel),
+        h("label", {}, "Allowed paths ", h("span", { className: "dim" }, "One pattern per line. Empty: every path."), f.paths)),
+      !isNew && h("h3", {}, "Used by"),
+      !isNew && (users.length
+        ? h("ul", { className: "plain" }, users.map((id) => h("li", {},
+          h("button", { type: "button", className: "link", onclick: () => rolePanel(state.roles.find((r) => r.id === id)) }, id))))
+        : h("p", { className: "dim" }, "No role may use it yet.")),
+    ],
+    remove: !isNew && {
+      label: "Delete secret",
+      warning: "This deletes the stored value. No role can use it after that.",
+      act: () => invoke("delete_secret", { name: s.name }),
+    },
   });
 }
 
@@ -242,65 +621,37 @@ function freeName(base) {
 
 /* ---- roles ---- */
 
-function rolesTab() {
-  const add = h("button", { className: "primary", disabled: !state.ready, onclick: () => roleDialog() }, "Add role");
-  const out = [head("Roles", "One role for each agent job in a project. An agent gets exactly what its role allows.", add)];
-  if (!state.roles.length) {
-    out.push(h("div", { className: "empty" }, h("p", {}, "No roles yet. Example: project shop, role builder.")));
-    return out;
-  }
-  for (const project of [...new Set(state.roles.map((r) => r.project))].sort()) {
-    out.push(h("h3", {}, project), h("div", {}, state.roles.filter((r) => r.project === project).map(roleRow)));
-  }
-  return out;
-}
-
-function roleRow(r) {
-  const words = { off: "", ask: "ask", allow: "yes" };
-  const parts = Object.entries(r.grants).map(([name, g]) => {
-    const bits = [words[g.read] && `read ${words[g.read]}`, words[g.write] && `change ${words[g.write]}`].filter(Boolean);
-    return bits.length ? `${name} (${bits.join(", ")})` : null;
-  }).filter(Boolean);
-  return h(
-    "div",
-    { className: "item" },
-    h("div", { className: "what" },
-      h("div", {}, h("b", {}, r.name)),
-      h("div", { className: "dim", title: parts.join("\n") }, parts.length ? parts.join(", ") : "No access")),
-    h("button", { onclick: () => grantsDialog(r) }, "Access"),
-    h("button", { onclick: () => tokenDialog(r) }, "Connect"),
-  );
-}
-
 /** The access table of a role: one line for each secret it could have. */
 function grantsTable(project, grants) {
   const box = h("div");
   const now = structuredClone(grants);
   const draw = (projectName) => {
-    const list = state.secrets.filter((s) => !s.project || s.project === projectName);
-    for (const name of Object.keys(now)) if (!list.some((s) => s.name === name)) delete now[name];
-    if (!list.length) {
+    const secrets = state.secrets.filter((s) => !s.project || s.project === projectName);
+    for (const name of Object.keys(now)) if (!secrets.some((s) => s.name === name)) delete now[name];
+    if (!secrets.length) {
       box.replaceChildren(h("p", { className: "dim" }, "There is no secret for this project yet. You can set access later."));
       return;
     }
     const level = (name, what) => {
       const el = select(LEVELS, now[name]?.[what] ?? "off");
-      el.setAttribute("aria-label", `${name}: ${what}`);
+      el.setAttribute("aria-label", `${name}: ${what === "read" ? "read" : "change"}`);
+      el.dataset.grant = `${name}:${what}`;
       el.addEventListener("change", () => {
         now[name] = { read: "off", write: "off", ...now[name], [what]: el.value };
       });
       return el;
     };
     box.replaceChildren(
-      h("div", { className: "row" }, h("span", { className: "dim" }, "Set all:"),
-        KINDS.map(([label, g, title]) => h("button", { type: "button", className: "link", title, onclick: () => {
-          for (const s of list) now[s.name] = { ...g };
+      h("div", { className: "quick", role: "group", "aria-label": "Set all secrets to" }, h("span", { className: "dim" }, "Set all:"),
+        KINDS.map(([label, g, title]) => h("button", { type: "button", title, onclick: (e) => {
+          for (const s of secrets) now[s.name] = { ...g };
           draw(projectName);
+          [...box.querySelectorAll(".quick button")].find((b) => b.textContent === e.target.textContent)?.focus();
         } }, label))),
-      h("table", {},
-        h("thead", {}, h("tr", {}, h("th", {}, "Secret"), h("th", {}, "Read"), h("th", {}, "Change"))),
-        h("tbody", {}, list.map((s) => h("tr", {},
-          h("td", {}, s.name, s.always_ask && h("div", { className: "dim" }, "Always asks you")),
+      h("table", { className: "grants" },
+        h("thead", {}, h("tr", {}, ["Secret", "Read", "Change"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", {}, secrets.map((s) => h("tr", {},
+          h("td", {}, s.name, s.always_ask && h("div", { className: "sub" }, "Always asks you")),
           h("td", {}, level(s.name, "read")),
           h("td", {}, level(s.name, "write")))))),
       h("p", { className: "dim" }, "Read: look things up (GET). Change: create, edit and delete (POST, PUT, PATCH, DELETE)."),
@@ -311,41 +662,98 @@ function grantsTable(project, grants) {
   return { box, draw, result };
 }
 
-function roleDialog() {
-  const project = projectInput("", "shop");
-  const name = input({ placeholder: "builder" });
-  const table = grantsTable("", {});
-  project.addEventListener("input", () => table.draw(project.value.trim()));
-  form("Add role", "Add role", async () => {
-    const [p, n] = [project.value.trim(), name.value.trim()];
-    const token = await invoke("add_role", { project: p, name: n, grants: table.result() });
-    return () => connectDialog(`${p}/${n}`, token);
-  }, [
-    h("div", { className: "two" }, h("label", {}, "Project", project), h("label", {}, "Role", name)),
-    h("label", {}, "Access"),
-    table.box,
-  ]);
+function terminalSwitch(on, onChange) {
+  const el = h("input", { type: "checkbox", role: "switch", className: "switch", checked: on, id: "terminal" });
+  if (onChange) el.addEventListener("change", () => onChange(el));
+  const box = h("div", { className: "setting" },
+    h("label", { className: "check" }, el, "Answer in the agent's terminal"),
+    h("p", { className: "dim" }, "When a role must ask you, you can also answer where the agent runs."),
+    h("p", { className: "dim" }, "Asking only in the app is stricter: an agent that controls its own terminal cannot answer there."));
+  return { el, box };
 }
 
-function grantsDialog(r) {
+/** Without a role: add one. */
+function rolePanel(r) {
+  if (!r) return addRolePanel();
   const table = grantsTable(r.project, r.grants);
-  form(`Access of ${r.id}`, "Save", () => invoke("set_grants", { id: r.id, grants: table.result() }), [
-    h("p", { className: "dim" }, "Changes work at once, also for agents that are already connected."),
-    table.box,
-  ], { label: "Delete role", sure: "Delete it now", act: () => invoke("delete_role", { id: r.id }) });
+  const status = h("p", { className: "dim", role: "status" });
+  const terminal = terminalSwitch(r.terminal, async (el) => {
+    const on = el.checked;
+    el.disabled = true;
+    try {
+      await invoke("set_role_terminal", { id: r.id, on });
+      status.textContent = "Saved.";
+      await refresh();
+    } catch (e) {
+      el.checked = !on;
+      status.textContent = String(e);
+    }
+    el.disabled = false;
+  });
+  editPanel(r.id, {
+    action: "Save access",
+    act: () => invoke("set_grants", { id: r.id, grants: table.result() }),
+    body: [
+      h("button", { type: "button", onclick: () => tokenPanel(r.id) }, icon("key"), "Connect an agent"),
+      terminal.box, status,
+      h("h3", {}, "Access"),
+      h("p", { className: "dim" }, "Changes work at once, also for agents that are already connected."),
+      table.box,
+    ],
+    remove: {
+      label: "Delete role",
+      warning: "Agents that use this role get nothing after that.",
+      act: () => invoke("delete_role", { id: r.id }),
+    },
+  });
 }
 
-function tokenDialog(r) {
-  form(`Connect an agent as ${r.id}`, "Make a new token", async () => {
-    const token = await invoke("new_role_token", { id: r.id });
-    return () => connectDialog(r.id, token);
-  }, [
-    h("p", {}, "A role's token is shown only once. To connect another agent, make a new token."),
-    h("p", {}, "The old token stops working at once, so every agent that uses this role must be connected again."),
-  ]);
+function addRolePanel() {
+  const project = projectInput("", "shop");
+  const name = input({ placeholder: "builder", required: true });
+  project.required = true;
+  const table = grantsTable("", {});
+  const terminal = terminalSwitch(true);
+  project.addEventListener("input", () => table.draw(project.value.trim()));
+  editPanel("Add role", {
+    action: "Add role",
+    act: async () => {
+      const [p, n] = [project.value.trim(), name.value.trim()];
+      const token = await invoke("add_role", { project: p, name: n, grants: table.result() });
+      const id = `${p}/${n}`;
+      let warning = "";
+      if (!terminal.el.checked) {
+        // The token is shown only once, so it must appear whatever happens here.
+        await invoke("set_role_terminal", { id, on: false }).catch((e) => {
+          warning = `Terminal answers are still on: ${e}`;
+        });
+      }
+      return () => connectPanel(id, token, warning);
+    },
+    body: [
+      h("div", { className: "two" }, h("label", {}, "Project", project), h("label", {}, "Role", name)),
+      terminal.box,
+      h("h3", {}, "Access"),
+      table.box,
+    ],
+  });
 }
 
-function connectDialog(id, token) {
+function tokenPanel(id) {
+  editPanel(`Connect an agent as ${id}`, {
+    action: "Make a new token",
+    act: async () => {
+      const token = await invoke("new_role_token", { id });
+      return () => connectPanel(id, token);
+    },
+    body: [
+      h("p", {}, "A role's token is shown only once. To connect another agent, make a new token."),
+      h("p", {}, "The old token stops working at once, so every agent that uses this role must be connected again."),
+    ],
+  });
+}
+
+function connectPanel(id, token, warning) {
   const url = state.url;
   const auth = `Bearer ${token}`;
   const json = (o) => JSON.stringify(o, null, 2);
@@ -363,19 +771,11 @@ function connectDialog(id, token) {
     ["Another agent", "Most agents take this MCP setting:",
       json({ mcpServers: { agentkeys: { type: "http", url, headers: { Authorization: auth } } } })],
   ];
-  const text = h("pre");
+  const text = h("pre", { tabIndex: 0, className: "code" });
   const how = h("p");
   const git = h("p", { className: "dim" }, "Add this file to .gitignore: it contains the role's token.");
   const pick = select(ways.map(([label], i) => [String(i), label]), "0");
-  const show = () => {
-    const [label, hint, code] = ways[pick.value];
-    how.textContent = hint;
-    text.textContent = code;
-    git.hidden = !/config|json/.test(hint);
-    copy.textContent = "Copy";
-    text.setAttribute("aria-label", label);
-  };
-  const copy = h("button", { type: "button", onclick: async () => {
+  const copy = h("button", { type: "button", className: "primary", onclick: async () => {
     try {
       await navigator.clipboard.writeText(text.textContent);
       copy.textContent = "Copied";
@@ -384,62 +784,29 @@ function connectDialog(id, token) {
       copy.textContent = "Selected: press Ctrl+C";
     }
   } }, "Copy");
+  const show = () => {
+    const [label, hint, code] = ways[pick.value];
+    how.textContent = hint;
+    text.textContent = code;
+    git.hidden = !/config|json/.test(hint);
+    copy.textContent = "Copy";
+    text.setAttribute("aria-label", `Instructions for ${label}`);
+  };
   pick.addEventListener("change", show);
   show();
-  form(`Connect an agent as ${id}`, "Done", async () => {}, [
-    h("p", {}, "Copy this now. The token is shown only once."),
-    h("label", {}, "Agent", pick),
-    how, text, h("div", { className: "row" }, copy), git,
-  ], null, false);
-}
-
-/* ---- activity ---- */
-
-const DECISIONS = {
-  approved: "You allowed it", auto: "Allowed by role", windowed: "Within your 15 min",
-  denied: "You denied it", timeout: "No answer", refused: "Not allowed", failed: "Could not ask",
-};
-
-async function activityTab() {
-  const events = await invoke("activity").catch(() => []);
-  if (tab !== "activity") return;
-  view.replaceChildren(
-    head("Activity", "The last 200 calls. Values, search terms and sent data are never recorded."),
-    events.length
-      ? h("table", {},
-        h("thead", {}, h("tr", {}, ["Time", "Role", "Secret", "Call", "Decision"].map((t) => h("th", {}, t)))),
-        h("tbody", {}, events.map((e) => h("tr", {},
-          h("td", {}, new Date(e.created_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })),
-          h("td", {}, e.session ?? "", h("div", { className: "dim" }, e.client ?? "")),
-          h("td", {}, e.preset),
-          h("td", { className: "wrap" }, e.summary),
-          h("td", {}, DECISIONS[e.decision] ?? "Waiting")))))
-      : h("div", { className: "empty" }, h("p", {}, "No agent has used a secret yet.")),
-  );
-}
-
-/* ---- settings ---- */
-
-function settingsTab() {
-  const auto = h("input", { type: "checkbox", checked: state.autostart, onchange: () => run(() => invoke("set_autostart", { on: auto.checked })) });
-  return [
-    head("Settings"),
-    h("label", { className: "check" }, auto, "Start agentkeys when I log in"),
-    h("p", { className: "dim" }, "Agents can use your secrets only while agentkeys runs. Closing this window keeps it running in the tray."),
-    h("h3", {}, "Where things are"),
-    h("p", {}, "Secret values: in this computer's credential store, under the name agentkeys."),
-    h("p", {}, "Roles and activity: ", h("code", {}, state.folder)),
-    h("p", {}, "Agents connect to: ", h("code", {}, state.url)),
-    h("p", { className: "dim" }, `agentkeys ${state.version}, built on mcp-warden (Apache-2.0)`),
-  ];
+  openPanel(`Connect an agent as ${id}`, {
+    body: [
+      h("div", { className: "notice warning" }, icon("warn"), h("div", { className: "notice-body" },
+        h("p", {}, "Copy this now. The token is shown only once."))),
+      warning && h("p", { className: "bad", role: "alert" }, warning),
+      h("label", {}, "Agent", pick),
+      how, text, h("div", { className: "row" }, copy), git,
+    ],
+    footer: [h("div", { className: "row" }, h("button", { type: "button", onclick: closePanel }, "Done"))],
+  });
 }
 
 /* ---- pieces ---- */
-
-function head(title, text, action) {
-  return h("div", { className: "row" },
-    h("div", { className: "grow" }, h("h2", {}, title), text && h("p", { className: "dim" }, text)), action);
-}
 
 function input(props) {
   return h("input", { type: "text", spellcheck: false, autocapitalize: "off", ...props });
@@ -458,63 +825,23 @@ function projects() {
 function projectInput(value, placeholder) {
   const el = input({ value, placeholder });
   el.setAttribute("list", "projects");
-  let list = document.getElementById("projects");
-  if (!list) document.body.append((list = h("datalist", { id: "projects" })));
-  list.replaceChildren(...projects().map((p) => h("option", { value: p })));
+  let options = document.getElementById("projects");
+  if (!options) document.body.append((options = h("datalist", { id: "projects" })));
+  options.replaceChildren(...projects().map((p) => h("option", { value: p })));
   return el;
 }
 
-/** A dialog with one main action. `act` may return what to open next.
- *  `remove` adds a delete button that asks once more. */
-function form(title, action, act, body, remove, cancel = true) {
-  const error = h("p", { className: "bad", role: "alert" });
-  const go = h("button", { className: "primary" }, action);
-  const attempt = async (button, fn) => {
-    error.textContent = "";
-    button.disabled = true;
-    try {
-      const next = await fn();
-      dialog.close();
-      await refresh();
-      if (typeof next === "function") next();
-    } catch (e) {
-      error.textContent = String(e);
-      button.disabled = false;
-    }
-  };
-  let sure = false;
-  const del = remove && h("button", { type: "button", className: "danger", onclick: () => {
-    if (sure) return attempt(del, remove.act);
-    sure = true;
-    del.textContent = remove.sure;
-  } }, remove.label);
-  dialog.replaceChildren(h("form", { onsubmit: (e) => {
-    e.preventDefault();
-    attempt(go, act);
-  } },
-  h("h2", {}, title), ...body.filter(Boolean), error,
-  h("div", { className: "row end" }, del, h("span", { className: "grow" }),
-    cancel && h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), go)));
-  if (!dialog.open) dialog.showModal();
-}
-
-async function run(fn) {
-  try {
-    await fn();
-  } catch (e) {
-    notices.prepend(notice(h("p", { className: "bad" }, String(e))));
-    return;
-  }
-  await refresh();
-}
-
-/** Nothing typed or shown in a dialog stays behind after it closes. */
-dialog.addEventListener("close", () => dialog.replaceChildren());
-
-document.querySelectorAll("nav [data-tab]").forEach((b) => b.addEventListener("click", () => {
-  tab = b.dataset.tab;
-  render();
-}));
-document.getElementById("pause").addEventListener("click", () => run(() => invoke("set_paused", { paused: !state.paused })));
+document.getElementById("brand-mark").replaceWith(appMark());
+document.querySelectorAll("nav [data-tab]").forEach((b) => {
+  b.prepend(icon(b.dataset.icon));
+  b.addEventListener("click", () => {
+    tab = b.dataset.tab;
+    render();
+  });
+});
 listen("changed", refresh);
+// A computer that slept may have passed the lock time.
+window.addEventListener("focus", () => {
+  if (state?.unlocked_until && new Date(state.unlocked_until) <= Date.now()) refresh();
+});
 refresh();
