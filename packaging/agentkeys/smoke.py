@@ -22,9 +22,9 @@ import measure  # noqa: E402
 
 # How long the hidden app is left alone before and while it is measured.
 IDLE_SECONDS = 20
-# Far above what the app needs (about 60 MB at most), to catch a regression
-# and nothing else.
-MOST_PRIVATE_MB = 150
+# The idle core holds at most this much of its own: the goal (12, 15 and
+# 20 MB) and 60 % more.
+MOST_PRIVATE_MB = {"win32": 25, "darwin": 32}.get(sys.platform, 20)
 MOST_CPU_SECONDS = 4
 
 PORT = 47321
@@ -73,6 +73,21 @@ def stop(process):
         process.wait(timeout=20)
     except subprocess.TimeoutExpired:
         pass
+
+
+def windows_of(app):
+    """The window programs the app started."""
+    # Linux cuts a process name to 15 characters.
+    return [pid for pid, name, _ in measure.processes(app.pid) if name.startswith("agentkeys-win")]
+
+
+def wait_for(found, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if found():
+            return True
+        time.sleep(0.2)
+    return False
 
 
 def check(ok, what):
@@ -124,6 +139,7 @@ def measure_idle(command):
         if not own:
             print("warning: the app's process was not found", flush=True)
             return
+        check(not windows_of(app), "hidden, no window program runs")
         check(max(own) < MOST_PRIVATE_MB * 2**20,
               f"the app holds less than {MOST_PRIVATE_MB} MB of its own")
         check(cpu < MOST_CPU_SECONDS, f"idle, it uses less than {MOST_CPU_SECONDS} s of CPU")
@@ -146,6 +162,7 @@ def main():
         check(answer == 401, f"a request without a token is refused with 401 (got {answer})")
         answer = status({"Origin": "https://example.com"})
         check(answer == 403, f"a request with an Origin header is refused with 403 (got {answer})")
+        check(wait_for(lambda: windows_of(first), 60), "the app starts its window program")
 
         second = start(command, log)
         try:
@@ -157,6 +174,10 @@ def main():
         time.sleep(3)
         check(first.poll() is None, "the first app is still running")
         check(status() == 401, "the first app still serves")
+        check(len(windows_of(first)) == 1, "there is still one window program")
+        # Only the core: its window program must end by itself.
+        first.kill()
+        check(wait_for(lambda: not windows_of(first)), "the window program ends with the core")
     except BaseException:
         log.seek(0)
         print("--- app output ---")

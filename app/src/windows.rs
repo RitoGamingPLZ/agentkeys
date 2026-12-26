@@ -1,92 +1,312 @@
-//! The two windows. Both exist only while they are needed: with none open,
-//! no web view runs.
+//! The window programs: started when a window is wanted, told of changes,
+//! and ended when they are not needed. One thread owns them.
 
-use crate::{CHANGED, guard};
+use crate::child::{self, Proc};
+use crate::{Core, commands, guard};
 use agentkeys_broker::Broker;
+use agentkeys_channel::{
+    Event, LineError, Lines, MAX_FROM_CORE, MAX_TO_CORE, Program, Reply, Window, parse_request,
+};
+use std::collections::VecDeque;
+use std::io::{Read, Write};
 use std::sync::Arc;
-use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, UserAttentionType, WebviewUrl, WebviewWindowBuilder};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
-const MAIN: &str = "main";
-const ASK: &str = "ask";
+/// How long the question window is kept, hidden, for the next question.
+const KEEP_ASK: Duration = Duration::from_secs(20);
 
-/// How long the empty question window is kept, hidden, for the next one.
-const KEEP_ASK: Duration = Duration::from_secs(60);
+/// How long a program that was told to end may take before it is killed.
+const END_WAIT: Duration = Duration::from_secs(5);
 
 /// The changes of one action come within this, and are told once.
 const SETTLE: Duration = Duration::from_millis(20);
 
-pub fn open_main(app: &AppHandle) {
-    if let Some(why) = guard::blocked() {
-        guard::tell(why);
-        return;
+/// A program that crashed this often within [`CRASH_TIME`] is not started.
+const MOST_CRASHES: usize = 3;
+const CRASH_TIME: Duration = Duration::from_secs(60);
+
+/// Which program shows a window.
+fn program(window: Window) -> Program {
+    match window {
+        Window::Main => Program::Window,
+        Window::Ask => Program::Ask,
     }
-    let app = app.clone();
-    // Never on the main thread's event handler: on Windows, building a web
-    // view there waits for itself.
-    std::thread::spawn(move || {
-        if let Some(w) = app.get_webview_window(MAIN) {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
-            return;
+}
+
+fn file_name(program: Program) -> &'static str {
+    match program {
+        Program::Window => "agentkeys-window",
+        Program::Ask => "agentkeys-ask",
+    }
+}
+
+pub enum Message {
+    Open(Window, bool),
+    Close(Window),
+    Changed,
+    /// A program ended: which, which start of it, and whether it failed.
+    Ended(Program, u64, bool),
+}
+
+/// How the rest of the core tells the windows.
+pub struct Ui(Sender<Message>);
+
+impl Ui {
+    pub fn new() -> (Ui, (Sender<Message>, Receiver<Message>)) {
+        let (send, receive) = channel();
+        (Ui(send.clone()), (send, receive))
+    }
+
+    pub fn open(&self, window: Window, focus: bool) {
+        let _ = self.0.send(Message::Open(window, focus));
+    }
+
+    pub fn close(&self, window: Window) {
+        let _ = self.0.send(Message::Close(window));
+    }
+
+    pub fn changed(&self) {
+        let _ = self.0.send(Message::Changed);
+    }
+}
+
+enum Out {
+    Line(Zeroizing<Vec<u8>>),
+    /// Close the program's stdin: it ends.
+    End,
+}
+
+struct Running {
+    out: Sender<Out>,
+    proc: Proc,
+    start: u64,
+}
+
+impl Running {
+    fn event(&self, event: Event) {
+        if let Ok(line) = agentkeys_channel::line(&event, MAX_FROM_CORE) {
+            let _ = self.out.send(Out::Line(line));
         }
-        let _ = WebviewWindowBuilder::new(&app, MAIN, WebviewUrl::App("index.html".into()))
-            .title("agentkeys")
-            .inner_size(980.0, 680.0)
-            .min_inner_size(720.0, 480.0)
-            .center()
-            .build();
+    }
+
+    fn end(self) {
+        let _ = self.out.send(Out::End);
+        std::thread::spawn(move || {
+            std::thread::sleep(END_WAIT);
+            self.proc.kill();
+        });
+    }
+}
+
+/// When each program crashed lately.
+#[derive(Default)]
+struct Crashes(VecDeque<Instant>);
+
+impl Crashes {
+    fn add(&mut self, now: Instant) {
+        self.0.push_back(now);
+    }
+
+    fn may_start(&mut self, now: Instant) -> bool {
+        while self.0.front().is_some_and(|&t| now - t >= CRASH_TIME) {
+            self.0.pop_front();
+        }
+        self.0.len() < MOST_CRASHES
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    running: Option<Running>,
+    crashes: Crashes,
+}
+
+/// Own the window programs on a thread that lasts as long as the core: on
+/// Linux a child is killed when the thread that started it ends.
+pub fn supervise(core: Arc<Core>, (send, messages): (Sender<Message>, Receiver<Message>)) {
+    std::thread::spawn(move || {
+        let mut slots: [Slot; 2] = Default::default();
+        let mut starts = 0;
+        // When the unused question window ends.
+        let mut ask_ends: Option<Instant> = None;
+        loop {
+            let message = match ask_ends {
+                None => messages.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => messages.recv_timeout(at.saturating_duration_since(Instant::now())),
+            };
+            match message {
+                Ok(Message::Open(window, focus)) => {
+                    let program = program(window);
+                    let slot = &mut slots[program as usize];
+                    if window == Window::Ask {
+                        ask_ends = None;
+                    }
+                    if slot.running.is_none() {
+                        if !slot.crashes.may_start(Instant::now()) {
+                            tracing::warn!("{} keeps failing: not started", file_name(program));
+                            continue;
+                        }
+                        starts += 1;
+                        match launch(&core, program, starts, send.clone()) {
+                            Ok(running) => slot.running = Some(running),
+                            Err(e) => {
+                                tracing::error!("could not start {}: {e}", file_name(program));
+                                slot.crashes.add(Instant::now());
+                            }
+                        }
+                    }
+                    if let Some(running) = &slot.running {
+                        // The person's click was on the core: let the window
+                        // program come to the front.
+                        #[cfg(windows)]
+                        if focus {
+                            running.proc.allow_foreground();
+                        }
+                        running.event(Event::Open { window, focus });
+                    }
+                }
+                Ok(Message::Close(window)) => {
+                    if let Some(running) = &slots[program(window) as usize].running {
+                        running.event(Event::Close { window });
+                        if window == Window::Ask {
+                            ask_ends = Some(Instant::now() + KEEP_ASK);
+                        }
+                    }
+                }
+                Ok(Message::Changed) => {
+                    for running in slots.iter().filter_map(|s| s.running.as_ref()) {
+                        running.event(Event::Changed);
+                    }
+                }
+                Ok(Message::Ended(program, start, failed)) => {
+                    let slot = &mut slots[program as usize];
+                    // Not one that was told to end.
+                    if slot.running.as_ref().is_some_and(|r| r.start == start) {
+                        slot.running = None;
+                        if failed {
+                            tracing::warn!("{} ended unexpectedly", file_name(program));
+                            slot.crashes.add(Instant::now());
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    ask_ends = None;
+                    if let Some(running) = slots[Program::Ask as usize].running.take() {
+                        running.end();
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
     });
 }
 
-/// Put the question window away, so that it does not cover the main window
-/// the person asked for from it. The question stays open and listed there.
-pub fn hide_ask(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window(ASK) {
-        let _ = w.hide();
+/// Start `program` from the folder of this program, with its channel.
+fn launch(
+    core: &Arc<Core>,
+    program: Program,
+    start: u64,
+    ended: Sender<Message>,
+) -> std::io::Result<Running> {
+    let mut path = std::env::current_exe()?;
+    path.set_file_name(format!(
+        "{}{}",
+        file_name(program),
+        std::env::consts::EXE_SUFFIX
+    ));
+    let child::Child {
+        mut input,
+        output,
+        proc,
+    } = child::spawn(&path)?;
+    let (out, lines) = channel::<Out>();
+    if let Ok(hello) = agentkeys_channel::line(&Event::Hello, MAX_FROM_CORE) {
+        let _ = out.send(Out::Line(hello));
+    }
+    std::thread::spawn(move || {
+        while let Ok(Out::Line(line)) = lines.recv() {
+            if input.write_all(&line).is_err() {
+                return;
+            }
+        }
+    });
+    let (core, replies, reading) = (core.clone(), out.clone(), proc.clone());
+    std::thread::spawn(move || serve(&core, program, output, &replies, &reading));
+    let waiting = proc.clone();
+    std::thread::spawn(move || {
+        let failed = !waiting.wait();
+        let _ = ended.send(Message::Ended(program, start, failed));
+    });
+    Ok(Running { out, proc, start })
+}
+
+/// Do what a window program asks, until it ends.
+fn serve(core: &Arc<Core>, program: Program, output: impl Read, out: &Sender<Out>, proc: &Proc) {
+    let mut lines = Lines::new(output, MAX_TO_CORE);
+    loop {
+        let line = match lines.next_line() {
+            Ok(Some(line)) => line,
+            Err(LineError::TooLong) => {
+                tracing::warn!("{} sent too much: ended", file_name(program));
+                proc.kill();
+                return;
+            }
+            Ok(None) | Err(_) => return,
+        };
+        match parse_request(program, &line) {
+            Ok((id, command)) => {
+                let (core, out) = (core.clone(), out.clone());
+                core.runtime.clone().spawn_blocking(move || {
+                    reply(&out, id, commands::run(&core, program, command));
+                });
+            }
+            Err(refused) => {
+                tracing::warn!("{}: {}", file_name(program), refused.why);
+                if let Some(id) = refused.id {
+                    reply(out, id, Err(refused.why));
+                }
+            }
+        }
+    }
+}
+
+fn reply(out: &Sender<Out>, id: u64, result: Result<serde_json::Value, String>) {
+    let line = agentkeys_channel::line(&Reply::new(id, result), MAX_FROM_CORE).or_else(|_| {
+        let why = Err("The answer is too large".to_string());
+        agentkeys_channel::line(&Reply::new(id, why), MAX_FROM_CORE)
+    });
+    if let Ok(line) = line {
+        let _ = out.send(Out::Line(line));
     }
 }
 
 /// The one place that tells the tray and the windows of a change, and that
-/// shows the window for each question that wants it and puts it away when
-/// none does. A question the agent's terminal is asking does not want it
-/// until the terminal turns out unable to answer. With no change it sleeps.
-pub async fn follow_questions(app: AppHandle, broker: Arc<Broker>) {
+/// shows the question window for each question that wants it and puts it
+/// away when none does. A question the agent's terminal is asking does not
+/// want it until the terminal turns out unable to answer. With no change it
+/// sleeps.
+pub async fn follow_questions(core: Arc<Core>, broker: Arc<Broker>) {
     let mut changed = broker.approvals.subscribe();
     // What the window was last shown for.
     let mut shown: Vec<(u64, u32)> = Vec::new();
     loop {
         let wanted = broker.approvals.popups();
-        crate::sync_tray(&app);
-        let _ = app.emit(CHANGED, ());
+        core.sync_tray();
+        core.ui.changed();
         if wanted.iter().any(|w| !shown.contains(w)) {
-            // If it could not be shown, the next change tries again; the
+            // If it cannot be shown, the next new question tries again; the
             // main window lists the question either way.
-            if show_ask(&app) {
-                shown.clone_from(&wanted);
+            if guard::blocked().is_none() {
+                core.ui.open(Window::Ask, false);
             }
-        } else if wanted.is_empty()
-            && let Some(w) = app.get_webview_window(ASK)
-        {
-            let _ = w.hide();
+            shown = wanted;
+        } else if wanted.is_empty() && !shown.is_empty() {
+            core.ui.close(Window::Ask);
+            shown.clear();
         }
-        // Only an unused question window gives a reason to wake by the clock.
-        let unused = wanted.is_empty() && app.get_webview_window(ASK).is_some();
-        let next = match unused {
-            true => tokio::time::timeout(KEEP_ASK, changed.changed()).await.ok(),
-            false => None,
-        };
-        let next = match next {
-            Some(next) => next,
-            None => {
-                if unused && let Some(w) = app.get_webview_window(ASK) {
-                    let _ = w.destroy();
-                }
-                changed.changed().await
-            }
-        };
-        if next.is_err() {
+        if changed.changed().await.is_err() {
             return;
         }
         tokio::time::sleep(SETTLE).await;
@@ -94,37 +314,19 @@ pub async fn follow_questions(app: AppHandle, broker: Arc<Broker>) {
     }
 }
 
-/// Above other windows, but without taking the keyboard: what the person is
-/// typing elsewhere must not answer a question.
-fn show_ask(app: &AppHandle) -> bool {
-    if guard::blocked().is_some() {
-        return false;
-    }
-    let window = match app.get_webview_window(ASK) {
-        Some(w) => {
-            let shown = w.show();
-            // Some window managers forget both while it is hidden.
-            let _ = w.set_always_on_top(true);
-            let _ = w.center();
-            shown.map(|()| w)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_keeps_crashing_waits_a_minute() {
+        let (mut crashes, start) = (Crashes::default(), Instant::now());
+        for second in 0..3 {
+            let now = start + Duration::from_secs(second);
+            assert!(crashes.may_start(now), "start {second}");
+            crashes.add(now);
         }
-        None => WebviewWindowBuilder::new(app, ASK, WebviewUrl::App("ask.html".into()))
-            .title("agentkeys: an agent asks")
-            .inner_size(460.0, 560.0)
-            .resizable(false)
-            .maximizable(false)
-            .minimizable(false)
-            .always_on_top(true)
-            .visible_on_all_workspaces(true)
-            .focused(false)
-            .center()
-            .build(),
-    };
-    match window {
-        Ok(w) => {
-            let _ = w.request_user_attention(Some(UserAttentionType::Informational));
-            true
-        }
-        Err(_) => false,
+        assert!(!crashes.may_start(start + Duration::from_secs(59)));
+        assert!(crashes.may_start(start + Duration::from_secs(60)));
     }
 }

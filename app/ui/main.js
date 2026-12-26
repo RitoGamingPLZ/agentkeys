@@ -11,6 +11,9 @@ let tab = "secrets";
 /** The tab the page is built for. */
 let built = null;
 let query = "";
+/** Long lists are drawn in pages: how many rows are wanted. */
+const PAGE = 100;
+let shownRows = PAGE;
 /** The notices on the page by key, kept so they are not rebuilt. */
 const shownNotices = new Map();
 let failure = "";
@@ -117,6 +120,7 @@ function render() {
   setText(document.getElementById("until"), state.unlocked_until ? `Unlocked until ${when(state.unlocked_until)}` : "");
   if (built !== tab) {
     built = tab;
+    shownRows = PAGE;
     query = failure = "";
     const [title, subtitle, page] = PAGES[tab];
     document.getElementById("title").textContent = title;
@@ -317,6 +321,7 @@ function searchInput(label) {
   const el = input({ type: "search", placeholder: label, "aria-label": label, "data-key": "search" });
   el.addEventListener("input", () => {
     query = el.value.trim().toLowerCase();
+    shownRows = PAGE;
     update();
   });
   searchBox.replaceChildren(h("div", { className: "search" }, icon("search"), el));
@@ -330,12 +335,20 @@ function empty(title, text) {
   return h("div", { className: "card empty" }, h("h2", {}, title), h("p", { className: "dim" }, text));
 }
 
+/** The button under a list of which only the first rows are drawn. */
+function moreRows(all) {
+  return all > shownRows && h("button", { type: "button", className: "link wide", "data-key": "more", onclick: () => {
+    shownRows += PAGE;
+    update();
+  } }, `Show more (${all - shownRows} left)`);
+}
+
 /** A details list. Each row opens with a click anywhere on it, or with
  *  Enter on its name. Arrow keys move between rows. */
 function list(label, columns, rows) {
   const el = h("table", { className: `list ${label}`, "aria-label": label },
     h("thead", {}, h("tr", {}, columns.map((c) => h("th", { scope: "col" }, c)))),
-    h("tbody", {}, rows.map(({ key, open, name, cells }) => {
+    h("tbody", {}, rows.slice(0, shownRows).map(({ key, open, name, cells }) => {
       const button = h("button", { type: "button", className: "rowname", "data-key": key, title: name[0] }, name[0]);
       return h("tr", { className: "clickable", onclick: () => open(button) },
         h("td", {}, button, name[1]),
@@ -351,7 +364,7 @@ function list(label, columns, rows) {
       next.focus();
     }
   });
-  return h("div", { className: "card table" }, el);
+  return h("div", { className: "card table" }, el, moreRows(rows.length));
 }
 
 function usedBy(secret) {
@@ -361,7 +374,7 @@ function usedBy(secret) {
 function secretsPage() {
   searchInput("Search secrets");
   return () => {
-    if (!changed(view, [query, state.secrets, state.roles])) return;
+    if (!changed(view, [query, shownRows, state.secrets, state.roles])) return;
     if (!state.secrets.length) {
       view.replaceChildren(empty("No secrets yet", "Start here: add a key with \"Add secret\". Then make a role in Roles and connect your agent to it."));
       return;
@@ -393,7 +406,7 @@ function accessSummary(r) {
 function rolesPage() {
   searchInput("Search roles");
   return () => {
-    if (!changed(view, [query, state.roles])) return;
+    if (!changed(view, [query, shownRows, state.roles])) return;
     if (!state.roles.length) {
       view.replaceChildren(empty("No roles yet", "A role says which keys an agent may use. Example: project shop, role builder."));
       return;
@@ -433,16 +446,16 @@ function clamped(text) {
 function activityPage() {
   return async () => {
     const events = await invoke("activity").catch(() => []);
-    if (tab !== "activity" || state.vault !== "unlocked" || !changed(view, events)) return;
+    if (tab !== "activity" || state.vault !== "unlocked" || !changed(view, [shownRows, events])) return;
     view.replaceChildren(events.length
       ? h("div", { className: "card table" }, h("table", { className: "list Activity", "aria-label": "Activity" },
         h("thead", {}, h("tr", {}, ["Time", "Role", "Secret", "Call", "Decision"].map((t) => h("th", { scope: "col" }, t)))),
-        h("tbody", {}, events.map((e) => h("tr", {},
+        h("tbody", {}, events.slice(0, shownRows).map((e) => h("tr", {},
           h("td", {}, new Date(e.created_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })),
           h("td", {}, clamped(e.session ?? ""), h("div", { className: "sub", title: e.client ?? "" }, e.client ?? "")),
           h("td", {}, clamped(e.preset)),
           h("td", {}, clamped(e.summary)),
-          h("td", {}, decisionText(e)))))))
+          h("td", {}, decisionText(e)))))), moreRows(events.length))
       : empty("Nothing yet", "No agent has used a secret."));
   };
 }

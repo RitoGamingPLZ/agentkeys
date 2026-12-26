@@ -53,7 +53,7 @@ jobs:
         run: >-
           sudo apt-get update && sudo apt-get install -y
           libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
-          libxdo-dev libssl-dev libdbus-1-dev pkg-config patchelf file
+          libxdo-dev libssl-dev libdbus-1-dev pkg-config patchelf file libxkbcommon-x11-0
           xvfb xauth dbus dbus-x11 gnome-keyring libfuse2
       - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
@@ -75,7 +75,8 @@ jobs:
           mkdir ../dist
           cp target/release/bundle/nsis/*-setup.exe ../dist/agentkeys-windows-x64-setup.exe
           mkdir portable
-          cp target/release/agentkeys.exe LICENSE THIRD-PARTY.txt portable/
+          cp target/release/agentkeys.exe target/release/agentkeys-window.exe \
+            target/release/agentkeys-ask.exe LICENSE THIRD-PARTY.txt portable/
           powershell -NoProfile -Command "Compress-Archive -Path portable/* -DestinationPath ../dist/agentkeys-windows-x64-portable.zip"
       - name: Build (macOS, Apple chips only, ad-hoc signed)
         if: runner.os == 'macOS'
@@ -86,7 +87,11 @@ jobs:
           cp target/release/bundle/dmg/*.dmg ../dist/agentkeys-macos-arm64.dmg
           app=target/release/bundle/macos/agentkeys.app
           codesign --verify --deep --strict "$app"
-          test "$(lipo -archs "$app/Contents/MacOS/agentkeys")" = arm64
+          for bin in agentkeys agentkeys-window agentkeys-ask; do
+            test "$(lipo -archs "$app/Contents/MacOS/$bin")" = arm64
+          done
+          test "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = agentkeys
+          test "$(plutil -extract LSUIElement raw "$app/Contents/Info.plist")" = true
       - name: Build (Linux)
         if: runner.os == 'Linux'
         working-directory: app

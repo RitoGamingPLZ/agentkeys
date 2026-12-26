@@ -6,24 +6,47 @@ rust-version = "1.94.1"
 license = "GPL-3.0-only"
 publish = false
 description = "Which agent may use which secret: a tray app for one person's API keys."
+# `agentkeys` is the core that always runs. It starts the two window
+# programs and must link no web view (packaging/agentkeys/linked.py).
+default-run = "agentkeys"
 
 # A workspace of its own: the CLI and the broker build without a web view.
 [workspace]
 
+[lib]
+name = "agentkeys_channel"
+path = "src/channel.rs"
+
+[[bin]]
+name = "agentkeys"
+path = "src/main.rs"
+
+[[bin]]
+name = "agentkeys-window"
+path = "src/window/main.rs"
+
+[[bin]]
+name = "agentkeys-ask"
+path = "src/ask/main.rs"
+
 [build-dependencies]
+slint-build = "1.19"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 agentkeys-broker = { path = "../broker" }
 mcp-warden = { path = "..", default-features = false }
 mcp-warden-core = { path = "../core", default-features = false }
+auto-launch = "0.6"
 chrono = { version = "0.4", features = ["serde"] }
+png = "0.18"
 serde = { version = "1", features = ["derive"] }
-tauri = { version = "2", default-features = false, features = ["tray-icon", "wry", "compression", "common-controls-v6", "x11", "dbus"] }
-tauri-plugin-autostart = "2"
-tauri-plugin-single-instance = "2"
-tokio = { version = "1", features = ["net", "sync", "time"] }
+serde_json = { version = "1", features = ["raw_value"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
+tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time", "io-util"] }
 tracing = "0.1"
+zeroize = { version = "1", features = ["serde"] }
 
 [features]
 default = ["custom-protocol"]
@@ -44,10 +67,33 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
-# The allocator settings of `src/main.rs`.
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+shared_child = "1"
 
-# The registry policies and the message box of `src/guard.rs`.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.3"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+muda = { version = "0.22", default-features = false }
+tray-icon = { version = "0.29", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication"] }
+objc2-foundation = "0.3"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The question window (`src/ask/`) on X11.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb"] }

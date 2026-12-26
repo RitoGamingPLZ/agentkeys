@@ -40,10 +40,21 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
-# The app is GPL-3.0-only. Only the app may be: core/, src/ and broker/
+# The app and its Slint popup are GPL-3.0-only. core/, src/ and broker/
 # stay Apache-2.0, so no crate they use may be GPL.
 exceptions = [
     { crate = "agentkeys", allow = ["GPL-3.0-only"] },
+    { crate = "slint", allow = ["GPL-3.0-only"] },
+    { crate = "slint-build", allow = ["GPL-3.0-only"] },
+    { crate = "slint-macros", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-backend-selector", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-backend-winit", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-common", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-compiler", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-core", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-core-macros", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-renderer-skia", allow = ["GPL-3.0-only"] },
+    { crate = "i-slint-renderer-software", allow = ["GPL-3.0-only"] },
 ]
 
 [bans]

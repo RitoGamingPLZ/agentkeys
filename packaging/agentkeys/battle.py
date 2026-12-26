@@ -166,6 +166,32 @@ def unfinished(count=400):
     alive(f"{count} dropped connections")
 
 
+def show(headers=None, method="POST", body=b""):
+    """`/show`, which a second start of the app uses to open its window."""
+    return ask({"Host": HOST, **(headers or {})}, path="/show", method=method, body=body)
+
+
+def window_opening(app, seconds=5):
+    """Attacks on `/show`, which takes no token: refused ones open nothing,
+    and a flood opens one window and does not slow the server."""
+    check(show({"Host": "evil.example"}) == 421, "/show with a foreign Host is refused")
+    check(show({"Origin": "https://example.com"}) == 403, "/show with an Origin is refused")
+    check(show(method="GET") == 405, "/show takes POST only")
+    check(show(body=b"x") == 400, "/show takes no body")
+    check(not smoke.windows_of(app), "none of them opened a window")
+    answers = []
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and len(answers) < 3000:
+        answers.append(show())
+    opened = answers.count(204)
+    check(set(answers) <= {204, 429} and 1 <= opened <= seconds + 1,
+          f"a flood of {len(answers)} is obeyed once a second ({opened} times)")
+    alive("a flood of /show")
+    check(smoke.wait_for(lambda: smoke.windows_of(app)), "/show opens the window")
+    time.sleep(3)
+    check(len(smoke.windows_of(app)) == 1, "one window program, not many")
+
+
 def private_mb(app):
     own = [use["private"] for _, name, use in measure.processes(app.pid)
            if name.startswith("agentkeys")]
@@ -208,6 +234,7 @@ def main():
         check(after - before < MOST_GROWTH_MB,
               f"grew less than {MOST_GROWTH_MB} MB ({before:.1f} to {after:.1f} MB)")
         check(app.poll() is None, "never ended or restarted")
+        window_opening(app)
         smoke.stop(app)
         smoke.wait_until_port_is_free()
         killed(command, log)

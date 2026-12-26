@@ -156,8 +156,8 @@ that comes in under a second does not count: the question goes to the app.
 | Warnings and errors | `agentkeys.log` in the same folder, 128 KB at most, without values, tokens or what calls send |
 | Agents connect to | `http://127.0.0.1:47321/mcp`, this computer only |
 
-One program, no Docker, no database server, no account, no network service of
-ours. Closing the window leaves only the tray icon and the local server.
+No Docker, no database server, no account, no network service of ours.
+Closing the window leaves only the small background core and its tray icon.
 
 ## What it does not protect against
 

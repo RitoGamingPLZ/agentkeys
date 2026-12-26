@@ -23,8 +23,6 @@ const server = require("./serve.js");
 const SHOTS = process.env.SHOTS ?? "ui-shots";
 const BASE = "http://127.0.0.1:8099";
 const MAIN = { width: 980, height: 680 };
-const ASK = { width: 460, height: 560 };
-const SMALL = { width: 420, height: 440 };
 const PASSWORD = "correct horse battery";
 /** Each lane is a browser of its own: a page in the background would get no
  *  frames, so no resize events and late timers. */
@@ -94,7 +92,7 @@ const text = (page, selector = "body") => page.$eval(selector, (el) => el.innerT
 const db = (page) => page.evaluate(() => window.__mock.db);
 const values = (page) => page.evaluate(() => [...document.querySelectorAll('input[type="password"]')].map((i) => i.value));
 const invoke = async (page, name, args) => {
-  await page.evaluate((name, args) => window.__TAURI__.core.invoke(name, args), name, args);
+  await page.evaluate((cmd, args) => window.__TAURI__.core.invoke("call", { cmd, args }), name, args);
   await settle(page);
 };
 /** Change the made-up data and tell the page. */
@@ -140,36 +138,6 @@ const hidden = (page, scope) => page.$eval(scope, (el) => [...el.querySelectorAl
   .filter((e) => getComputedStyle(e).overflowY !== "visible" && e.scrollHeight > e.clientHeight + 1)
   .map((e) => e.className || e.tagName));
 
-/** The buttons are inside the window. */
-const onScreen = (page) => page.evaluate(() => [...document.querySelectorAll(".sheet-foot button, .sheet-foot p")]
-  .filter((e) => e.checkVisibility())
-  .every((e) => {
-    const r = e.getBoundingClientRect();
-    return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
-  }));
-
-async function byWheel(page) {
-  const box = await (await page.$(".sheet-body")).boundingBox();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.wheel({ deltaY: 20000 });
-}
-async function byKeyboard(page) {
-  await page.keyboard.press("Tab");
-  assert.ok(await page.evaluate(() => document.activeElement.classList.contains("scroll")), "Tab reaches the question");
-  await page.keyboard.press("End");
-}
-/** Swipes up until the end is there, as a finger would. */
-async function byTouch(page) {
-  const box = await (await page.$(".sheet-body")).boundingBox();
-  const x = box.x + box.width / 2;
-  for (let swipe = 0; swipe < 30 && (await allowState(page)).hint; swipe++) {
-    await page.touchscreen.touchStart(x, box.y + box.height - 10);
-    for (let y = box.y + box.height - 30; y > box.y + 10; y -= 20) await page.touchscreen.touchMove(x, y);
-    await page.touchscreen.touchEnd();
-    await settle(page);
-  }
-}
-
 /* ---- screenshots ---- */
 
 function shot(file, query, steps, options = {}) {
@@ -177,8 +145,6 @@ function shot(file, query, steps, options = {}) {
     shots.push({ name: `${file}-${scheme}`, run: async (browser) => {
       const page = await open(browser, query, { scheme, ...options });
       if (steps) await steps(page);
-      // Let the allow buttons become ready.
-      if (options.page) await delay();
       const wide = await page.evaluate(() => [...document.querySelectorAll("main, .scroll, .panel-body, body")]
         .filter((el) => el.checkVisibility() && el.scrollWidth > el.clientWidth + 1).map((el) => el.className || el.tagName));
       if (wide.length) problems.push(`${file}: scrolls sideways: ${wide}`);
@@ -238,12 +204,6 @@ shot("17-long-panel", "s=long", async (p) => {
 shot("18-long-roles", "s=long", tab("Roles"));
 shot("19-long-activity", "s=long", tab("Activity"));
 shot("20-problem", "s=filled&broken=1");
-for (const kind of ["call", "read", "tiny", "terminal", "cut", "long", "access", "unlock"]) {
-  const query = `s=${kind === "unlock" ? "locked" : "filled"}&q=${kind}`;
-  shot(`21-ask-${kind}`, query, null, { page: "ask.html", size: ASK });
-  shot(`22-ask-small-${kind}`, query, null, { page: "ask.html", size: SMALL });
-}
-
 /* ---- checks ---- */
 
 /** One or more checks that share a page of their own. */
@@ -441,102 +401,6 @@ single("access: the service is guessed, the agent's address is not filled in", "
   assert.equal(address, "https://api.vercel.com");
 });
 
-declared += 2;
-group("ask window", "s=locked&q=unlock", { page: "ask.html", size: ASK }, async (page) => {
-  await check("ask window: unlock, then the next question; early click ignored; then allowed", async () => {
-    assert.equal(await page.evaluate(() => document.activeElement.type), "password");
-    await page.keyboard.type("nope");
-    await page.keyboard.press("Enter");
-    await settle(page);
-    assert.match(await text(page), /Wrong password/);
-    assert.deepEqual(await values(page), [""]);
-    await page.keyboard.type(PASSWORD);
-    await page.keyboard.press("Enter");
-    await settle(page);
-    assert.match(await text(page), /Use github\?/);
-    assert.ok(await page.evaluate(() => !document.activeElement.dataset.answer));
-    await byWheel(page);
-    await enabled(page);
-    await page.click('[data-answer="window"]');
-    await settle(page);
-    assert.equal((await db(page)).answered[0].answer, "window");
-    assert.equal(await text(page), "");
-  });
-  await check("ask window: the next question waits again; data stays text", async () => {
-    assert.equal(await clickAtOnce(page, "tiny", "#view"), true);
-    await settle(page);
-    assert.equal((await db(page)).answered.length, 1);
-    await page.evaluate(() => window.__mock.ask("terminal"));
-    await settle(page);
-    assert.match(await text(page), /1 more waiting/);
-    await click(page, "Deny");
-    assert.match(await text(page), /in the agent's terminal/);
-    assert.equal(await page.$("#view img"), null);
-    assert.match(await text(page, "pre.data"), /onerror/);
-  });
-});
-
-/* D: what does not fit must be scrolled through first. */
-for (const [size, sizeName] of [[SMALL, "420x440"], [ASK, "460x560"]]) {
-  for (const [way, scroll] of [["wheel", byWheel], ["keyboard", byKeyboard], ["touch", byTouch]]) {
-    single(`ask ${sizeName}: allow waits until scrolled to the end by ${way}`, "s=filled&q=cut",
-      { page: "ask.html", size: { ...size, hasTouch: way === "touch" } }, async (page) => {
-        await delay();
-        await assertHeld(page);
-        assert.ok(await onScreen(page), "the answers are on screen");
-        assert.deepEqual(await hidden(page, "#view"), []);
-        await page.$eval(".sheet-body", (el) => (el.scrollTop = 40));
-        await settle(page);
-        await assertHeld(page);
-        await page.$eval(".sheet-body", (el) => (el.scrollTop = 0));
-        await scroll(page);
-        await enabled(page);
-        assert.equal((await allowState(page)).hint, null);
-      });
-  }
-  single(`ask ${sizeName}: long names hide nothing and the answers stay on screen`, "s=filled&q=long", { page: "ask.html", size }, async (page) => {
-    await delay();
-    await assertHeld(page);
-    assert.ok(await onScreen(page));
-    assert.deepEqual(await hidden(page, "#view"), []);
-    await byWheel(page);
-    await enabled(page);
-  });
-  single(`ask ${sizeName}: what fits needs no scrolling`, "s=filled&q=tiny", { page: "ask.html", size }, async (page) => {
-    await enabled(page);
-    assert.equal((await allowState(page)).hint, null);
-  });
-}
-
-single("scrolling to the end does not skip the delay", "s=filled", { page: "ask.html", size: SMALL }, async (page) => {
-  const off = await page.evaluate(() => new Promise((done) => {
-    const watch = new MutationObserver(() => {
-      const scroller = document.querySelector(".scroll");
-      if (!scroller) return;
-      watch.disconnect();
-      requestAnimationFrame(() => {
-        scroller.scrollTop = scroller.scrollHeight;
-        scroller.addEventListener("scroll", () => done(document.querySelector('[data-answer="once"]').disabled), { once: true });
-      });
-    });
-    watch.observe(document.body, { childList: true, subtree: true });
-    window.__mock.ask("cut");
-  }));
-  assert.equal(off, true);
-});
-
-single("ask: a resize makes it wait again for the end", "s=filled&q=read", { page: "ask.html", size: { width: 460, height: 900 } }, async (page) => {
-  await enabled(page);
-  await page.setViewport(SMALL);
-  await settle(page);
-  await assertHeld(page);
-  await byWheel(page);
-  await enabled(page);
-  await page.setViewport({ width: 460, height: 900 });
-  await settle(page);
-  await enabled(page);
-});
-
 single("main window: a long question must be scrolled to the end, also after a resize", "s=filled&q=cut", {}, async (page) => {
   await delay();
   await assertHeld(page, "#notices");
@@ -555,33 +419,11 @@ single("main window: a short question needs no scrolling", "s=filled&q=tiny", {}
   assert.equal((await allowState(page, "#notices")).hint, null);
 });
 
-/* C: the order comes from the core, and an unlock shows at once. */
-single("the unlock form replaces a question at once; a typed password stays", "s=filled&q=call,access", { page: "ask.html", size: ASK }, async (page) => {
-  assert.match(await text(page), /Use github\?/);
-  await page.evaluate(() => (window.__mock.ask("unlock"), window.__TAURI__.core.invoke("lock")));
-  await settle(page);
-  assert.equal(await page.evaluate(() => document.activeElement.type), "password");
-  await page.keyboard.type("half typed");
-  await change(page, () => window.__mock.ask("access"));
-  assert.match(await text(page), /2 more waiting/);
-  // Another agent's unlock takes the place of the first.
-  await change(page, () => {
-    const q = window.__mock.db.pending.find((x) => x.kind === "unlock");
-    q.id = 900;
-    q.role = "blog/writer";
-  });
-  assert.match(await text(page), /blog\/writer/);
-  assert.deepEqual(await values(page), ["half typed"]);
-  await click(page, "Deny");
-  assert.equal((await db(page)).answered.at(-1).id, 900);
-  assert.deepEqual(await values(page), []);
-});
-
 /* A */
 for (const [kind, line] of [["read", "15 min covers reading with github, in this agent session only."], ["call", "15 min covers changing with github, in this agent session only."]]) {
-  single(`the window button says what it covers: ${kind}`, `s=filled&q=${kind}`, { page: "ask.html", size: ASK }, async (page) => {
-    assert.equal(await page.$eval('[data-answer="window"]', (b) => b.textContent), "Allow for 15 min");
-    assert.equal(await page.$eval(".scope", (p) => p.textContent), line);
+  single(`the window button says what it covers: ${kind}`, `s=filled&q=${kind}`, {}, async (page) => {
+    assert.equal(await page.$eval('#notices [data-answer="window"]', (b) => b.textContent), "Allow for 15 min");
+    assert.equal(await page.$eval("#notices .scope", (p) => p.textContent), line);
   });
 }
 
@@ -666,11 +508,7 @@ single("nothing is drawn again when nothing changed: main window", "s=filled&q=c
   }
 });
 
-single("nothing is drawn again when nothing changed: ask window and lock screen", "s=filled&q=terminal", { page: "ask.html", size: ASK }, async (page) => {
-  await delay();
-  assert.deepEqual(await writes(page), []);
-  await page.goto(`${BASE}/index.html?s=locked&q=unlock`, { waitUntil: "load" });
-  await settle(page);
+single("nothing is drawn again when nothing changed: lock screen", "s=locked&q=unlock", {}, async (page) => {
   assert.deepEqual(await writes(page), []);
 });
 
@@ -727,12 +565,9 @@ async function lane(jobs) {
 /** A page that cannot even start would leave the checks waiting: stop here. */
 async function preflight() {
   const browser = await launch();
-  for (const name of ["index.html", "ask.html"]) {
-    const page = await open(browser, "s=filled&q=tiny", { page: name });
-    const drawn = await page.$('[data-answer="once"]');
-    if (!drawn) problems.push(`${name}: the question is not on the page`);
-    await page.close();
-  }
+  const page = await open(browser, "s=filled&q=tiny");
+  if (!(await page.$('[data-answer="once"]'))) problems.push("the question is not on the page");
+  await page.close();
   await browser.close();
   if (problems.length) die([...new Set(problems)].join("\n  "));
 }

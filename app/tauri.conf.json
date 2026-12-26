@@ -22,6 +22,9 @@
       "signingIdentity": "-",
       "minimumSystemVersion": "11.0"
     },
+    "linux": {
+      "deb": { "depends": ["libxkbcommon-x11-0", "libfontconfig1"] }
+    },
     "windows": {
       "nsis": { "installMode": "currentUser" }
     }

@@ -1,50 +1,135 @@
-//! The tray app: where the person manages secrets and roles and answers
-//! agents' questions. Agents reach only the broker's local server; every
-//! command here is callable from the app's own two windows and nowhere else.
+//! The core of agentkeys: the tray, the broker and the local server. It is
+//! the only program that always runs, and links no web view. The windows are
+//! other programs, which it starts and talks to (`src/channel.rs`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod child;
 mod commands;
 mod guard;
+mod tray;
 mod windows;
 
 use agentkeys_broker::keychain::AppKeychain;
 use agentkeys_broker::{Broker, VaultState, server};
-use std::path::PathBuf;
+use agentkeys_channel::Window;
+use std::fs::{File, TryLockError};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, Wry};
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// Passed by auto start: begin in the tray, without a window.
 const HIDDEN: &str = "--hidden";
 
-/// Told to the windows whenever anything they show may have changed.
-const CHANGED: &str = "changed";
+/// How long a second start waits for the first one to answer.
+const SHOW_WAIT: Duration = Duration::from_secs(3);
 
-#[derive(Default)]
-struct App {
+struct Core {
     /// `None` until the data and the credential store could be opened.
     broker: RwLock<Option<Arc<Broker>>>,
     /// Held while the data is being opened.
     opening: Mutex<()>,
     /// Why there is no broker, or why agents cannot connect.
     problem: Mutex<Option<String>>,
-    pause_item: Mutex<Option<CheckMenuItem<Wry>>>,
-    lock_item: Mutex<Option<MenuItem<Wry>>>,
     /// Whether the app starts at login, once it was asked for: the screens
     /// want it on every change.
     autostart: Mutex<Option<bool>>,
+    /// The data folder was not there when the app started.
+    first_start: bool,
+    runtime: tokio::runtime::Handle,
+    ui: windows::Ui,
+    tray: watch::Sender<tray::State>,
 }
 
-impl App {
+impl Core {
     fn broker(&self) -> Result<Arc<Broker>, String> {
         self.broker
             .read()
             .unwrap()
             .clone()
             .ok_or_else(|| "agentkeys could not open its data yet".to_string())
+    }
+
+    /// Open the main window. `focus`: it may take the keyboard.
+    fn open_main(&self, focus: bool) {
+        match guard::blocked() {
+            Some(why) => guard::tell(why),
+            None => self.ui.open(Window::Main, focus),
+        }
+    }
+
+    /// Asked for by a second start. It does not take the keyboard from a
+    /// question that waits on the screen.
+    fn show(&self) {
+        let asking = self
+            .broker()
+            .is_ok_and(|b| !b.approvals.popups().is_empty());
+        self.open_main(!asking);
+    }
+
+    fn set_problem(&self, problem: Option<String>) {
+        let mut current = self.problem.lock().unwrap();
+        if *current != problem {
+            if let Some(problem) = &problem {
+                tracing::warn!("{problem}");
+            }
+            *current = problem;
+            drop(current);
+            self.ui.changed();
+        }
+    }
+
+    /// Make the tray say what is true now.
+    fn sync_tray(&self) {
+        let Ok(broker) = self.broker() else { return };
+        let paused = broker.paused();
+        let vault = broker.vault_state();
+        let waiting = broker.approvals.list().len();
+        let locked = vault == VaultState::Locked;
+        let tip = match (paused, locked, waiting) {
+            (true, ..) => "agentkeys: paused".to_string(),
+            (false, true, 0) => "agentkeys: locked".to_string(),
+            (false, true, n) => format!("agentkeys: locked, {n} waiting for you"),
+            (false, false, 0) => "agentkeys".to_string(),
+            (false, false, n) => format!("agentkeys: {n} waiting for you"),
+        };
+        let now = tray::State {
+            paused,
+            lockable: vault == VaultState::Unlocked,
+            tip: guard::blocked().map_or(tip, str::to_string),
+        };
+        self.tray.send_if_modified(|old| {
+            *old != now && {
+                *old = now;
+                true
+            }
+        });
+    }
+
+    fn tray_action(&self, action: tray::Action) {
+        match action {
+            tray::Action::Open => self.open_main(true),
+            tray::Action::Lock => {
+                if let Ok(broker) = self.broker() {
+                    broker.lock();
+                }
+            }
+            tray::Action::Pause => {
+                if let Ok(broker) = self.broker()
+                    && let Err(e) = broker.set_paused(!broker.paused())
+                {
+                    tracing::warn!("could not pause or resume from the tray: {e}");
+                }
+                // A click flips the check mark, also when nothing changed.
+                self.sync_tray();
+                self.tray.send_modify(|_| {});
+            }
+            // The windows end when their pipes close.
+            tray::Action::Quit => std::process::exit(0),
+        }
     }
 }
 
@@ -62,77 +147,61 @@ fn keep_memory_small() {
 fn main() {
     keep_memory_small();
     guard::scrub_environment();
-    tauri::Builder::default()
-        // First, so that a second start ends before it does anything.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            windows::open_main(app);
-        }))
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec![HIDDEN]),
-        ))
-        .manage(App::default())
-        .invoke_handler(tauri::generate_handler![
-            commands::overview,
-            commands::pending,
-            commands::activity,
-            commands::save_secret,
-            commands::delete_secret,
-            commands::add_role,
-            commands::set_grants,
-            commands::new_role_token,
-            commands::delete_role,
-            commands::answer,
-            commands::set_paused,
-            commands::set_autostart,
-            commands::accept_outside_change,
-            commands::retry,
-            commands::show_main,
-            commands::create_vault,
-            commands::unlock,
-            commands::lock,
-            commands::change_password,
-            commands::set_unlock_minutes,
-            commands::reset_vault,
-            commands::set_role_terminal,
-            commands::dismiss_port_warning,
-        ])
-        .setup(|app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            tray(app.handle())?;
-            let handle = app.handle().clone();
-            // Off the main thread: a locked credential store waits for the
-            // person to unlock it.
-            std::thread::spawn(move || start(&handle));
-            if let Some(why) = guard::blocked() {
-                let _ = app.tray_by_id("tray").map(|t| t.set_tooltip(Some(why)));
-                guard::tell(why);
-            } else if !std::env::args().any(|a| a == HIDDEN) {
-                windows::open_main(app.handle());
-            }
-            Ok(())
-        })
-        .build(tauri::generate_context!())
-        .expect("agentkeys could not start")
-        .run(|_, event| {
-            // Closing the last window leaves the tray and the server.
-            if let RunEvent::ExitRequested {
-                api, code: None, ..
-            } = event
-            {
-                api.prevent_exit();
-            }
-        });
+    let hidden = std::env::args().any(|a| a == HIDDEN);
+    let dir = data_dir();
+    let first_start = dir.as_ref().is_some_and(|d| !d.exists());
+    // Held until the process ends.
+    let _lock = match dir.as_deref().map(lock_instance) {
+        Some(Ok(lock)) => Some(lock),
+        Some(Err(TryLockError::WouldBlock)) => std::process::exit(ask_to_show()),
+        Some(Err(TryLockError::Error(e))) => {
+            eprintln!("agentkeys: could not lock its data folder: {e}");
+            None
+        }
+        None => None,
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .enable_all()
+        .build()
+        .expect("agentkeys could not start");
+    let (ui, messages) = windows::Ui::new();
+    let (tray, tray_state) = watch::channel(tray::State {
+        paused: false,
+        lockable: false,
+        tip: guard::blocked().unwrap_or("agentkeys").to_string(),
+    });
+    let core = Arc::new(Core {
+        broker: RwLock::default(),
+        opening: Mutex::default(),
+        problem: Mutex::default(),
+        autostart: Mutex::default(),
+        first_start,
+        runtime: runtime.handle().clone(),
+        ui,
+        tray,
+    });
+    windows::supervise(core.clone(), messages);
+    // Off the main thread: a locked credential store waits for the person to
+    // unlock it.
+    let opening = core.clone();
+    std::thread::spawn(move || start(&opening));
+    if let Some(why) = guard::blocked() {
+        guard::tell(why);
+    } else if !hidden {
+        core.open_main(true);
+    }
+    let actions = core.clone();
+    tray::run(runtime.handle(), tray_state, move |action| {
+        actions.tray_action(action)
+    });
 }
 
 /// Open the data and serve agents. Does nothing if that already happened.
-fn start(app: &AppHandle) {
-    let state = app.state::<App>();
-    let mut first_start = false;
-    let opened = fill(&state.broker, &state.opening, || {
+fn start(core: &Arc<Core>) {
+    let opened = fill(&core.broker, &core.opening, || {
         let dir = data_dir().ok_or_else(|| "this account has no home folder".to_string())?;
-        first_start = !dir.exists();
         agentkeys_broker::log::init(&dir);
         let opened = AppKeychain::open()
             .and_then(|kc| Broker::open(&dir, Arc::new(kc)))
@@ -149,19 +218,20 @@ fn start(app: &AppHandle) {
     match opened {
         None => return,
         Some(Ok(broker)) => {
-            *state.problem.lock().unwrap() = None;
+            *core.problem.lock().unwrap() = None;
             // On from the start; the person can turn it off in Settings.
-            if first_start && !cfg!(debug_assertions) {
-                let _ = commands::autostart(app, true);
+            if core.first_start && !cfg!(debug_assertions) {
+                let _ = commands::autostart(core, true);
             }
-            sync_tray(app);
-            tauri::async_runtime::spawn(serve(app.clone(), broker.clone()));
-            tauri::async_runtime::spawn(broker.clone().watch_expiry());
-            tauri::async_runtime::spawn(windows::follow_questions(app.clone(), broker));
+            core.sync_tray();
+            core.runtime.spawn(serve(core.clone(), broker.clone()));
+            core.runtime.spawn(broker.clone().watch_expiry());
+            core.runtime
+                .spawn(windows::follow_questions(core.clone(), broker));
         }
-        Some(Err(e)) => *state.problem.lock().unwrap() = Some(e),
+        Some(Err(e)) => *core.problem.lock().unwrap() = Some(e),
     }
-    let _ = app.emit(CHANGED, ());
+    core.ui.changed();
 }
 
 /// Put what `open` makes into `slot`, unless it is filled already (`None`).
@@ -183,46 +253,26 @@ fn fill<T: Clone>(
     Some(opened)
 }
 
-/// A copy of what is in `item`, which is not locked afterwards: a menu item
-/// waits for the main thread, and the main thread may want the lock.
-fn held<T: Clone>(item: &Mutex<Option<T>>) -> Option<T> {
-    item.lock().unwrap().clone()
-}
-
 /// Serve agents. A port that is taken is tried again until it is free.
-async fn serve(app: AppHandle, broker: Arc<Broker>) {
+async fn serve(core: Arc<Core>, broker: Arc<Broker>) {
     loop {
         let ended = match server::bind(&broker, server::DEFAULT_PORT).await {
             Ok(listener) => {
-                set_problem(&app, None);
-                server::serve(broker.clone(), listener).await
+                core.set_problem(None);
+                let shown = core.clone();
+                let show = Arc::new(move || shown.show());
+                server::serve_with_show(broker.clone(), listener, show).await
             }
             Err(e) => Err(e),
         };
         let why = ended
             .err()
             .map_or("it stopped".to_string(), |e| e.to_string());
-        set_problem(
-            &app,
-            Some(format!(
-                "Agents cannot connect: port {} of this computer is not available ({why}).",
-                server::DEFAULT_PORT
-            )),
-        );
+        core.set_problem(Some(format!(
+            "Agents cannot connect: port {} of this computer is not available ({why}).",
+            server::DEFAULT_PORT
+        )));
         tokio::time::sleep(Duration::from_secs(5)).await;
-    }
-}
-
-fn set_problem(app: &AppHandle, problem: Option<String>) {
-    let state = app.state::<App>();
-    let mut current = state.problem.lock().unwrap();
-    if *current != problem {
-        if let Some(problem) = &problem {
-            tracing::warn!("{problem}");
-        }
-        *current = problem;
-        drop(current);
-        let _ = app.emit(CHANGED, ());
     }
 }
 
@@ -235,78 +285,64 @@ fn data_dir() -> Option<PathBuf> {
     Some(warden.ancestors().nth(up)?.join("agentkeys"))
 }
 
-fn tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open agentkeys", true, None::<&str>)?;
-    let pause =
-        CheckMenuItem::with_id(app, "pause", "Pause all agents", true, false, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit (agents lose access)", true, None::<&str>)?;
-    let lock = MenuItem::with_id(app, "lock", "Lock now", false, None::<&str>)?;
-    let line = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&open, &lock, &pause, &line, &quit])?;
-    TrayIconBuilder::with_id("tray")
-        .icon(tauri::include_image!("icons/32x32.png"))
-        .tooltip("agentkeys")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => windows::open_main(app),
-            "lock" => {
-                if let Ok(broker) = app.state::<App>().broker() {
-                    broker.lock();
-                }
-            }
-            "pause" => {
-                if let Ok(broker) = app.state::<App>().broker()
-                    && let Err(e) = broker.set_paused(!broker.paused())
-                {
-                    tracing::warn!("could not pause or resume from the tray: {e}");
-                }
-                // A click flips the check mark, also when nothing changed.
-                sync_tray(app);
-            }
-            "quit" => app.exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                windows::open_main(tray.app_handle());
-            }
-        })
-        .build(app)?;
-    *app.state::<App>().pause_item.lock().unwrap() = Some(pause);
-    *app.state::<App>().lock_item.lock().unwrap() = Some(lock);
-    Ok(())
+/// The one running app holds this lock.
+fn lock_instance(dir: &Path) -> Result<File, TryLockError> {
+    std::fs::create_dir_all(dir).map_err(TryLockError::Error)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("agentkeys.lock"))
+        .map_err(TryLockError::Error)?;
+    file.try_lock()?;
+    Ok(file)
 }
 
-/// Make the tray say what is true now.
-fn sync_tray(app: &AppHandle) {
-    let state = app.state::<App>();
-    let Ok(broker) = state.broker() else { return };
-    let paused = broker.paused();
-    if let Some(item) = held(&state.pause_item) {
-        let _ = item.set_checked(paused);
+/// The app already runs: ask it to open its window. Returns the exit code.
+fn ask_to_show() -> i32 {
+    // This start was the person's: the running app may come to the front.
+    #[cfg(windows)]
+    // SAFETY: no pointers.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
     }
-    let vault = broker.vault_state();
-    if let Some(item) = held(&state.lock_item) {
-        let _ = item.set_enabled(vault == VaultState::Unlocked);
+    if show(server::DEFAULT_PORT, SHOW_WAIT) {
+        return 0;
     }
-    let waiting = broker.approvals.list().len();
-    let locked = vault == VaultState::Locked;
-    let tip = match (paused, locked, waiting) {
-        (true, ..) => "agentkeys: paused".to_string(),
-        (false, true, 0) => "agentkeys: locked".to_string(),
-        (false, true, n) => format!("agentkeys: locked, {n} waiting for you"),
-        (false, false, 0) => "agentkeys".to_string(),
-        (false, false, n) => format!("agentkeys: {n} waiting for you"),
+    eprintln!(
+        "agentkeys is already running but does not answer on port {} of this computer. \
+         It may still be waiting for the credential store, or another program has the port.",
+        server::DEFAULT_PORT
+    );
+    1
+}
+
+/// `POST /show` until it is answered or `wait` is over.
+fn show(port: u16, wait: Duration) -> bool {
+    let end = Instant::now() + wait;
+    let request = format!(
+        "POST /show HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let ask = |left: Duration| -> std::io::Result<bool> {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let mut stream = TcpStream::connect_timeout(&address, left)?;
+        stream.set_read_timeout(Some(left))?;
+        stream.set_write_timeout(Some(left))?;
+        stream.write_all(request.as_bytes())?;
+        let mut status = [0; 12];
+        stream.read_exact(&mut status)?;
+        // 429: somebody else asked within this second.
+        Ok(matches!(&status, b"HTTP/1.1 204" | b"HTTP/1.1 429"))
     };
-    let tip = guard::blocked().map_or(tip, str::to_string);
-    if let Some(tray) = app.tray_by_id("tray") {
-        let _ = tray.set_tooltip(Some(tip));
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        if ask(left).unwrap_or(false) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -328,10 +364,21 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_item_is_used_without_its_lock() {
-        let item = Mutex::new(Some("pause"));
-        let copy = held(&item);
-        assert!(item.try_lock().is_ok());
-        assert_eq!(copy, Some("pause"));
+    fn only_one_instance_holds_the_lock() {
+        let dir = std::env::temp_dir().join(format!("agentkeys-lock-{}", std::process::id()));
+        let first = lock_instance(&dir).unwrap();
+        assert!(matches!(lock_instance(&dir), Err(TryLockError::WouldBlock)));
+        drop(first);
+        lock_instance(&dir).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_start_gives_up_on_a_silent_port() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let started = Instant::now();
+        assert!(!show(port, Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

@@ -1,6 +1,7 @@
 "use strict";
 
-const invoke = window.__TAURI__.core.invoke;
+/** The window has one command: the core does the rest. */
+const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke("call", { cmd, args });
 const listen = window.__TAURI__.event.listen;
 
 /** An element. Text only ever goes in as text, never as HTML: much of it
@@ -49,7 +50,7 @@ function appMark() {
   return h("span", { className: "mark" }, icon("key"));
 }
 
-/** Who asks, for both windows. */
+/** Who asks. */
 function callText(q) {
   return q.client ? `${q.role} (${q.client})` : q.role;
 }

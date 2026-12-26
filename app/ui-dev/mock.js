@@ -235,7 +235,7 @@
 
   window.__TAURI__ = {
     core: {
-      invoke: (name, args = {}) => new Promise((done, failed) => busy++ >= 0 && setTimeout(() => {
+      invoke: (_call, { cmd: name, args = {} }) => new Promise((done, failed) => busy++ >= 0 && setTimeout(() => {
         busy--;
         db.calls.push(name);
         try {

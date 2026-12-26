@@ -35,8 +35,12 @@ what it does. The layers:
   `approvals.rs` open questions, in the app and in an agent's terminal;
   `server.rs` the one local HTTP MCP server; `keychain.rs` the OS store
   under the service name `agentkeys`.
-- `app/`: the Tauri app, a workspace of its own. Its screens are plain
-  HTML, CSS and JavaScript in `app/ui/`, with no build step.
+- `app/`: the desktop app, a workspace of its own with three binaries talking
+  over stdin/stdout pipes (`app/src/channel.rs`): `agentkeys` (the core: tray,
+  broker, local server, no web view), `agentkeys-window` (Tauri main window,
+  plain HTML/CSS/JS in `app/ui/` with no build step), and `agentkeys-ask`
+  (Slint software-rendered approval and unlock popup in `app/src/ask/` and
+  `app/ask-ui/`).
 
 Licences: `app/` is GPL-3.0-only (`app/LICENSE`), all the rest Apache-2.0.
 Never move code from `app/` into the other crates.

@@ -78,13 +78,9 @@ pub fn blocked() -> Option<&'static str> {
                 found == 0
             })
     };
-    let exe = std::env::current_exe().ok();
-    let exe = exe
-        .as_deref()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("agentkeys.exe");
-    policy_set(&[exe, IDENTIFIER], exists).then_some(
+    // The web view runs in the window program; the core starts it.
+    let names = ["agentkeys.exe", "agentkeys-window.exe", IDENTIFIER];
+    policy_set(&names, exists).then_some(
         "agentkeys opens no window: a WebView2 policy on this computer changes how its \
          windows run (Software\\Policies\\Microsoft\\Edge\\WebView2), which could expose \
          your password. Remove the policy, then start agentkeys again.",
@@ -97,6 +93,8 @@ pub fn blocked() -> Option<&'static str> {
 }
 
 /// Say why in the system's own message box, which needs no web view.
+// Only the core shows the message.
+#[allow(dead_code)]
 pub fn tell(why: &'static str) {
     #[cfg(windows)]
     std::thread::spawn(move || {

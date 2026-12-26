@@ -205,21 +205,6 @@ pre.code { max-height: 240px; overflow: auto; }
 .lockcard > .wide { margin-top: 14px; }
 .waiting:not(:empty) { padding: 6px 10px; border: 1px solid var(--info-line); background: var(--info); border-radius: 4px; }
 
-/* the question window */
-body.ask { background: var(--surface); overflow: hidden; }
-.ask #view { height: 100%; }
-.sheet { display: flex; flex-direction: column; height: 100%; padding: 0; overflow: hidden; }
-.sheet-top { display: flex; align-items: center; gap: 8px; padding: 10px 20px; border-bottom: 1px solid var(--line); font-weight: 600; }
-.sheet-top .mark { width: 22px; height: 22px; border-radius: 5px; }
-.sheet-top .mark .icon { width: 14px; height: 14px; }
-.sheet > .scrollbox { flex: 1; }
-.sheet-body { padding: 14px 20px; }
-.sheet-body h1 { font-size: 20px; line-height: 26px; font-weight: 400; }
-.sheet-body h3 { margin: 12px 0 4px; }
-.sheet-body .who { overflow-wrap: anywhere; }
-.sheet-body form .row { margin-top: 8px; }
-.sheet-foot { padding: 8px 20px 14px; border-top: 1px solid var(--line); background: var(--canvas); }
-.sheet-foot p { margin: 0 0 8px; }
 .cut, .note { display: flex; gap: 6px; align-items: flex-start; font-size: 12.5px; line-height: 18px; }
 .cut { color: var(--warn-ink); }
 .cut .icon, .note .icon { width: 16px; height: 16px; }
