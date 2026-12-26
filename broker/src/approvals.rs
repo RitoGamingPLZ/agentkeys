@@ -5,7 +5,7 @@
 //! elicitation on the session that made the call, when the role allows it.
 //! Nothing else reaches a question over the network.
 
-use crate::book::{Grant, SecretEntry};
+use crate::book::{Grant, SecretEntry, check_name};
 use crate::broker::{Broker, Session};
 use crate::vault::VaultState;
 use async_trait::async_trait;
@@ -101,6 +101,13 @@ pub enum PendingKind {
         service: String,
         reason: String,
         url: Option<String>,
+        /// A name for the secret, as the agent suggests it.
+        name: Option<String>,
+        needs: Scope,
+        /// How the API expects the secret, as the agent says.
+        auth: Option<Auth>,
+        /// The header, user name or parameter that goes with `auth`.
+        auth_name: Option<String>,
     },
     /// Calls wait for the person to unlock agentkeys.
     Unlock {
@@ -120,11 +127,53 @@ impl PendingKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
     Read,
     Change,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Auth {
+    Bearer,
+    Header,
+    Basic,
+    Query,
+}
+
+/// The arguments of `request_access`. None of them takes a key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccessRequest {
+    pub(crate) service: String,
+    pub(crate) reason: String,
+    #[serde(default)]
+    pub(crate) url: Option<String>,
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    #[serde(default)]
+    pub(crate) needs: Option<Scope>,
+    #[serde(default)]
+    pub(crate) auth: Option<Auth>,
+    #[serde(default)]
+    pub(crate) auth_name: Option<String>,
+}
+
+/// What came of an access request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// The secret was added and the role may use it.
+    Granted,
+    /// The person says they have seen to it.
+    Done,
+    Denied,
+}
+
+/// The name of a service's cooldown. No secret's name has a ':'.
+fn access_key(service: &str) -> String {
+    format!("access:{}", service.to_lowercase())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -154,7 +203,9 @@ type Decided = (ApprovalDecision, Option<Source>);
 pub(crate) type Given = (bool, Option<Source>);
 
 enum Reply {
-    None,
+    /// Every waiting call listens to the one channel; the question stays
+    /// when they give up. Dropped: agentkeys took it back.
+    Access(watch::Sender<Option<Asked>>),
     Call {
         reply: oneshot::Sender<Decided>,
         /// What the question is about, see [`Broker::ticket`].
@@ -229,6 +280,9 @@ pub struct Approvals {
     /// a denial would end while the test looks at it.
     #[cfg(feature = "test-clock")]
     clock: Mutex<Instant>,
+    /// Tests cannot sit out [`ANSWER_WITHIN`].
+    #[cfg(feature = "test-clock")]
+    access_wait: Mutex<Duration>,
 }
 
 impl Default for Approvals {
@@ -239,6 +293,8 @@ impl Default for Approvals {
             changed: watch::channel(0).0,
             #[cfg(feature = "test-clock")]
             clock: Mutex::new(Instant::now()),
+            #[cfg(feature = "test-clock")]
+            access_wait: Mutex::new(ANSWER_WITHIN),
         }
     }
 }
@@ -286,6 +342,28 @@ impl Approvals {
     #[cfg(feature = "test-clock")]
     pub fn advance_clock(&self, by: Duration) {
         *self.clock.lock().unwrap() += by;
+    }
+
+    /// How long a call waits at an access request.
+    pub(crate) fn access_wait(&self) -> Duration {
+        #[cfg(feature = "test-clock")]
+        return *self.access_wait.lock().unwrap();
+        #[cfg(not(feature = "test-clock"))]
+        ANSWER_WITHIN
+    }
+
+    #[cfg(feature = "test-clock")]
+    pub fn set_access_wait(&self, wait: Duration) {
+        *self.access_wait.lock().unwrap() = wait;
+    }
+
+    /// How many calls wait at an access request.
+    #[cfg(feature = "test-clock")]
+    pub fn access_waiters(&self, id: u64) -> usize {
+        match self.open.lock().unwrap().1.get(&id).map(|o| &o.reply) {
+            Some(Reply::Access(answered)) => answered.receiver_count(),
+            _ => 0,
+        }
     }
 
     /// How long until the oldest access request is dropped.
@@ -355,7 +433,21 @@ impl Approvals {
             return false;
         };
         match open.reply {
-            Reply::None => true,
+            Reply::Access(answered) => {
+                // With no source, the waiting calls only see the channel go.
+                if source.is_some()
+                    && let PendingKind::Access { service, .. } = &open.pending.kind
+                {
+                    let said = if answer == Answer::Deny {
+                        self.struck(&open.pending.role, &access_key(service));
+                        Asked::Denied
+                    } else {
+                        Asked::Done
+                    };
+                    answered.send_replace(Some(said));
+                }
+                true
+            }
             Reply::Call { reply, .. } => {
                 let decision = match answer {
                     Answer::Once => ApprovalDecision::Approved,
@@ -475,35 +567,91 @@ impl Approvals {
         self.cooldowns.lock().unwrap().forgive(role, secret);
     }
 
-    /// Note that an agent lacks access. Asking again for the same thing
-    /// keeps the one question.
-    pub fn ask_access(
+    /// Note that an agent lacks access, and listen for what comes of it.
+    /// Asking again for the same service keeps the one question.
+    pub(crate) fn ask_access(
         &self,
         role: &str,
         session: Option<u64>,
         client: &str,
-        service: &str,
-        reason: &str,
-        url: Option<&str>,
-    ) -> Result<()> {
-        let kind = PendingKind::Access {
-            service: text(service, 80),
-            reason: text(reason, 400),
-            url: url.map(|u| text(u, 200)),
-        };
-        let PendingKind::Access { service, .. } = &kind else {
-            unreachable!()
-        };
-        let service = service.to_lowercase();
-        let known = self.list().iter().any(|p| {
-            p.role == role
-                && matches!(&p.kind, PendingKind::Access { service: s, .. }
-                    if s.to_lowercase() == service)
-        });
-        if !known {
-            self.add(role, session, client, kind, Reply::None, true)?;
+        wanted: AccessRequest,
+    ) -> Result<watch::Receiver<Option<Asked>>> {
+        let service = text(&wanted.service, 80);
+        if let Some(seconds) = self.cooling(role, &access_key(&service)) {
+            return Err(WardenError::Executor(format!(
+                "the user did not allow this a moment ago, so agentkeys does not ask again for \
+                 {seconds} s; ask the user before you try again"
+            )));
         }
-        Ok(())
+        self.prune(chrono::Utc::now());
+        let answered = {
+            // Looked for and added under one lock: two calls make one question.
+            let mut open = self.open.lock().unwrap();
+            let known = open
+                .1
+                .values()
+                .find_map(|o| match (&o.reply, &o.pending.kind) {
+                    (Reply::Access(answered), PendingKind::Access { service: s, .. })
+                        if o.pending.role == role && access_key(s) == access_key(&service) =>
+                    {
+                        Some(answered.subscribe())
+                    }
+                    _ => None,
+                });
+            if let Some(answered) = known {
+                return Ok(answered);
+            }
+            let kind = PendingKind::Access {
+                service,
+                reason: text(&wanted.reason, 400),
+                url: wanted.url.map(|u| text(&u, 200)),
+                name: wanted.name.filter(|n| check_name("secret name", n).is_ok()),
+                needs: wanted.needs.unwrap_or(Scope::Read),
+                auth: wanted.auth,
+                auth_name: wanted
+                    .auth_name
+                    .map(|n| text(&n, 100))
+                    .filter(|n| !n.is_empty()),
+            };
+            let (tx, answered) = watch::channel(None);
+            insert(
+                &mut open,
+                role,
+                session,
+                client,
+                kind,
+                Reply::Access(tx),
+                true,
+            )?;
+            answered
+        };
+        self.bump();
+        Ok(answered)
+    }
+
+    /// The role and service of an open access request.
+    pub(crate) fn access_asker(&self, id: u64) -> Option<(String, String)> {
+        let open = self.open.lock().unwrap();
+        let pending = &open.1.get(&id)?.pending;
+        match &pending.kind {
+            PendingKind::Access { service, .. } => Some((pending.role.clone(), service.clone())),
+            _ => None,
+        }
+    }
+
+    /// The request was met: tell the waiting calls.
+    pub(crate) fn access_granted(&self, id: u64) {
+        let Some((role, service)) = self.access_asker(id) else {
+            return;
+        };
+        self.forgive(&role, Some(&access_key(&service)));
+        if let Some(Open {
+            reply: Reply::Access(answered),
+            ..
+        }) = self.take(id)
+        {
+            answered.send_replace(Some(Asked::Granted));
+        }
     }
 
     /// Wait at the one unlock question, raising it if there is none.
@@ -616,53 +764,15 @@ impl Approvals {
         reply: Reply,
         popup: bool,
     ) -> Result<u64> {
-        let id = {
-            let mut open = self.open.lock().unwrap();
-            let most = match kind {
-                PendingKind::Call { .. } => Some(MAX_CALLS),
-                PendingKind::Access { .. } => Some(MAX_ACCESS),
-                PendingKind::Role { .. } => Some(MAX_ROLES),
-                PendingKind::Unlock { .. } => None,
-            };
-            // Never the same request twice on the screen.
-            if let PendingKind::Role { wanted, .. } = &kind && open.1.values().any(|o| {
-                o.pending.session == session
-                    && matches!(&o.pending.kind, PendingKind::Role { wanted: w, .. } if w == wanted)
-            }) {
-                return Err(WardenError::Executor(
-                    "this session already asks for this role; wait for the user's answer".into(),
-                ));
-            }
-            let same = open
-                .1
-                .values()
-                .filter(|o| o.pending.role == role && o.pending.kind.rank() == kind.rank())
-                .count();
-            if most.is_some_and(|most| same >= most) {
-                return Err(WardenError::Executor(
-                    "too many questions of this role are already waiting for the user".into(),
-                ));
-            }
-            open.0 += 1;
-            let id = open.0;
-            let pending = Pending {
-                id,
-                role: role.to_string(),
-                client: sanitised_client(client),
-                session,
-                asked_at: chrono::Utc::now(),
-                kind,
-            };
-            open.1.insert(
-                id,
-                Open {
-                    pending,
-                    reply,
-                    popup: popup.then_some(0),
-                },
-            );
-            id
-        };
+        let id = insert(
+            &mut self.open.lock().unwrap(),
+            role,
+            session,
+            client,
+            kind,
+            reply,
+            popup,
+        )?;
         self.bump();
         Ok(id)
     }
@@ -678,6 +788,64 @@ impl Approvals {
     pub(crate) fn bump(&self) {
         self.changed.send_modify(|n| *n += 1);
     }
+}
+
+/// Put a question on the list, unless the role has too many of its kind.
+fn insert(
+    open: &mut (u64, BTreeMap<u64, Open>),
+    role: &str,
+    session: Option<u64>,
+    client: &str,
+    kind: PendingKind,
+    reply: Reply,
+    popup: bool,
+) -> Result<u64> {
+    let most = match kind {
+        PendingKind::Call { .. } => Some(MAX_CALLS),
+        PendingKind::Access { .. } => Some(MAX_ACCESS),
+        PendingKind::Role { .. } => Some(MAX_ROLES),
+        PendingKind::Unlock { .. } => None,
+    };
+    // Never the same request twice on the screen.
+    if let PendingKind::Role { wanted, .. } = &kind
+        && open.1.values().any(|o| {
+            o.pending.session == session
+                && matches!(&o.pending.kind, PendingKind::Role { wanted: w, .. } if w == wanted)
+        })
+    {
+        return Err(WardenError::Executor(
+            "this session already asks for this role; wait for the user's answer".into(),
+        ));
+    }
+    let same = open
+        .1
+        .values()
+        .filter(|o| o.pending.role == role && o.pending.kind.rank() == kind.rank())
+        .count();
+    if most.is_some_and(|most| same >= most) {
+        return Err(WardenError::Executor(
+            "too many questions of this role are already waiting for the user".into(),
+        ));
+    }
+    open.0 += 1;
+    let id = open.0;
+    let pending = Pending {
+        id,
+        role: role.to_string(),
+        client: sanitised_client(client),
+        session,
+        asked_at: chrono::Utc::now(),
+        kind,
+    };
+    open.1.insert(
+        id,
+        Open {
+            pending,
+            reply,
+            popup: popup.then_some(0),
+        },
+    );
+    Ok(id)
 }
 
 /// An "allow for a while" of one session and preset. It holds only for what
@@ -1092,7 +1260,9 @@ mod tests {
     fn roles_have_their_own_limits_and_old_access_requests_go() {
         let approvals = Arc::new(Approvals::default());
         let ask = |role: &str, service: &str| {
-            approvals.ask_access(role, None, "c", service, "because", None)
+            let wanted = serde_json::json!({ "service": service, "reason": "because" });
+            let wanted = serde_json::from_value(wanted).unwrap();
+            approvals.ask_access(role, None, "c", wanted)
         };
         for service in ["a", "b", "c"] {
             ask("shop/builder", service).unwrap();

@@ -226,11 +226,29 @@ fn print_question(q: &Pending) {
             service,
             reason,
             url,
+            name,
+            needs,
+            auth,
+            auth_name,
         } => {
             let _ = writeln!(err, "Access request for: {service}");
             let _ = writeln!(err, "Reason: {reason}");
             if let Some(url) = url {
                 let _ = writeln!(err, "Suggested address (verify yourself): {url}");
+            }
+            let needs = match needs {
+                Scope::Read => "reading",
+                Scope::Change => "reading and changing",
+            };
+            let _ = writeln!(err, "Needs:  {needs}");
+            if let Some(name) = name {
+                let _ = writeln!(err, "Suggested secret name: {name}");
+            }
+            if let Some(auth) = auth {
+                let with = auth_name
+                    .as_ref()
+                    .map_or(String::new(), |n| format!(" ({n})"));
+                let _ = writeln!(err, "Sent as: {auth:?}{with}");
             }
             let _ = write!(err, "[d] dismiss (or stop serve to grant): ");
         }

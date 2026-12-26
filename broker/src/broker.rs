@@ -857,39 +857,34 @@ impl Broker {
     /// Add a secret, or change the settings of the one with this name.
     /// `value` is needed for a new one; `None` keeps the stored value.
     pub fn save_secret(&self, entry: SecretEntry, value: Option<Secret>, new: bool) -> Result<()> {
-        let value = match value {
-            Some(v) if v.expose().trim().is_empty() => return invalid("the value is empty"),
-            Some(v) => Some(Secret::new(v.expose().trim().to_string())),
-            None => None,
-        };
+        let value = value.map(trimmed).transpose()?;
+        self.change(|book| put_secret(book, entry, value, new))
+    }
+
+    /// Answer an access request with a new secret: add it and set `grant`
+    /// for it on the role that asked, both or neither.
+    pub fn add_requested_secret(
+        &self,
+        question: u64,
+        entry: SecretEntry,
+        value: Secret,
+        grant: Grant,
+    ) -> Result<()> {
+        if grant == Grant::default() {
+            return invalid("choose what the role may do with the secret");
+        }
+        let value = trimmed(value)?;
         self.change(|book| {
+            let Some((role, _)) = self.approvals.access_asker(question) else {
+                return invalid("this question is no longer open");
+            };
             let name = entry.name.clone();
-            let at = book.secret.iter().position(|s| s.name == entry.name);
-            match (at, new) {
-                (Some(_), true) => {
-                    return Err(WardenError::Validation(format!(
-                        "there is already a secret named '{}'",
-                        entry.name
-                    )));
-                }
-                (None, false) => return invalid("this secret no longer exists"),
-                (Some(i), false) => {
-                    if let Some(p) = &entry.project {
-                        for r in book.role.iter_mut().filter(|r| r.project != *p) {
-                            r.grants.remove(&entry.name);
-                        }
-                    }
-                    book.secret[i] = entry;
-                }
-                (None, true) => {
-                    if value.is_none() {
-                        return invalid("enter the secret's value");
-                    }
-                    book.secret.push(entry);
-                }
-            }
-            Ok(value.map(|v| (name, v)))
-        })
+            let value = put_secret(book, entry, Some(value), true)?;
+            role_mut(book, &role)?.grants.insert(name, grant);
+            Ok(value)
+        })?;
+        self.approvals.access_granted(question);
+        Ok(())
     }
 
     pub fn delete_secret(&self, name: &str) -> Result<()> {
@@ -1179,6 +1174,50 @@ impl PresetSource for RolePresets {
     fn find(&self, name: &str) -> Result<Option<Preset>> {
         Ok(self.list()?.into_iter().find(|p| p.name == name))
     }
+}
+
+/// A value as typed or pasted, without the space around it.
+fn trimmed(value: Secret) -> Result<Secret> {
+    match value.expose().trim() {
+        "" => invalid("the value is empty"),
+        v => Ok(Secret::new(v.to_string())),
+    }
+}
+
+/// Add `entry` (`new`) or change the secret of its name. Returns the value to
+/// store, if there is one.
+fn put_secret(
+    book: &mut Book,
+    entry: SecretEntry,
+    value: Option<Secret>,
+    new: bool,
+) -> Result<Option<(String, Secret)>> {
+    let name = entry.name.clone();
+    let at = book.secret.iter().position(|s| s.name == entry.name);
+    match (at, new) {
+        (Some(_), true) => {
+            return Err(WardenError::Validation(format!(
+                "there is already a secret named '{}'",
+                entry.name
+            )));
+        }
+        (None, false) => return invalid("this secret no longer exists"),
+        (Some(i), false) => {
+            if let Some(p) = &entry.project {
+                for r in book.role.iter_mut().filter(|r| r.project != *p) {
+                    r.grants.remove(&entry.name);
+                }
+            }
+            book.secret[i] = entry;
+        }
+        (None, true) => {
+            if value.is_none() {
+                return invalid("enter the secret's value");
+            }
+            book.secret.push(entry);
+        }
+    }
+    Ok(value.map(|v| (name, v)))
 }
 
 fn role_mut<'a>(book: &'a mut Book, id: &str) -> Result<&'a mut Role> {

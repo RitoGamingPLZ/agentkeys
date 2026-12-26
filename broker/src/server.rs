@@ -4,7 +4,9 @@
 //! role has an MCP service of its own, so a session opened with one role's
 //! token cannot be continued with another's.
 
-use crate::approvals::{AskPerson, CALLER, Caller, Note, Source, Windowed, Windows, shown_data};
+use crate::approvals::{
+    AccessRequest, AskPerson, Asked, CALLER, Caller, Note, Source, Windowed, Windows, shown_data,
+};
 use crate::book::{Book, Level, MAX_ANSWER_BYTES, Role, role_id};
 use crate::broker::{Broker, RolePresets, Session};
 use crate::vault::VaultState;
@@ -612,33 +614,33 @@ fn not_serving(broker: &Broker) -> String {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AccessArgs {
-    service: String,
-    reason: String,
-    #[serde(default)]
-    url: Option<String>,
-}
-
 /// `request_access`: what an agent calls instead of asking for a key in
 /// the chat.
 fn access_tool(broker: Arc<Broker>, session: Arc<Session>) -> ToolRouter<WardenServer> {
+    let text = |what: &str| json!({ "type": "string", "description": what });
+    let one_of = |values: &[&str], what: &str| json!({ "type": "string", "enum": values, "description": what });
     let Value::Object(schema) = json!({
         "type": "object",
         "properties": {
-            "service": {
-                "type": "string",
-                "description": "The API you need, e.g. `Stripe (test mode)`."
-            },
-            "reason": {
-                "type": "string",
-                "description": "What you need it for, in one sentence."
-            },
-            "url": {
-                "type": "string",
-                "description": "The API's base URL, e.g. https://api.stripe.com."
-            }
+            "service": text("The API you need, e.g. `Stripe (test mode)`."),
+            "reason": text("What you need it for, in one sentence."),
+            "url": text("The API's base URL, e.g. https://api.stripe.com."),
+            "name": text(
+                "A short name for the secret, e.g. `stripe-test`: lowercase letters, digits, \
+                 - and _."
+            ),
+            "needs": one_of(
+                &["read", "change"],
+                "`read` (GET, the default) or `change` (also POST, PUT, PATCH, DELETE)."
+            ),
+            "auth": one_of(
+                &["bearer", "header", "basic", "query"],
+                "How the API expects the key: `Authorization: Bearer`, another header, HTTP \
+                 Basic or in the address."
+            ),
+            "auth_name": text(
+                "The header name, user name or parameter name that goes with `auth`."
+            )
         },
         "required": ["service", "reason"],
         "additionalProperties": false
@@ -649,9 +651,11 @@ fn access_tool(broker: Arc<Broker>, session: Arc<Session>) -> ToolRouter<WardenS
         "request_access",
         "Ask the user for access to an API that `list_presets` does not show, or for more \
          access than it shows. NEVER ask the user to paste a key, token or password into the \
-         chat, and never look for one in files: call this instead. The user adds the secret \
-         in the agentkeys app; you never see it. Returns at once. Tell the user you are \
-         waiting, and call `list_presets` again when they say it is done.",
+         chat, and never look for one in files: call this instead. No argument takes a key: \
+         never put one in any of them. The user adds the secret in the agentkeys app; you \
+         never see it. Waits for the answer. On `waiting`, tell the user you are waiting and \
+         call again with the same service to go on waiting, or call `list_presets` when they \
+         say it is done.",
         Arc::new(schema),
     );
     let mut router = ToolRouter::new();
@@ -659,42 +663,76 @@ fn access_tool(broker: Arc<Broker>, session: Arc<Session>) -> ToolRouter<WardenS
         tool,
         move |ctx: ToolCallContext<'_, WardenServer>| {
             let (broker, session) = (broker.clone(), session.clone());
-            Box::pin(async move { ask_access(&broker, &session, ctx.arguments).map(Into::into) })
+            Box::pin(async move {
+                ask_access(&broker, &session, ctx.arguments)
+                    .await
+                    .map(Into::into)
+            })
         },
     ));
     router
 }
 
-fn ask_access(
+async fn ask_access(
     broker: &Broker,
     session: &Session,
     arguments: Option<JsonObject>,
 ) -> std::result::Result<CallToolResult, McpError> {
     session.touch();
-    let args: AccessArgs = serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
+    let args: AccessRequest = serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
         .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
     if !broker.serving() {
-        return Err(McpError::invalid_request(
-            "agentkeys is paused by the user",
-            None,
-        ));
+        return Err(McpError::invalid_request(not_serving(broker), None));
     }
-    broker
+    let mut answered = broker
         .approvals
         .ask_access(
             &session.role,
             Some(session.id),
             session.client.get().map_or("", String::as_str),
-            &args.service,
-            &args.reason,
-            args.url.as_deref(),
+            args,
         )
         .map_err(|e| McpError::invalid_request(e.to_string(), None))?;
-    Ok(CallToolResult::structured(json!({
-        "status": "asked",
-        "next": "The user was asked in the agentkeys app. Tell them, and call list_presets \
-                 again once they say it is done."
-    })))
+    // Giving up, or a cancelled call, leaves the question open.
+    let said = tokio::time::timeout(
+        broker.approvals.access_wait(),
+        answered.wait_for(Option::is_some),
+    )
+    .await
+    .map(|seen| seen.ok().and_then(|said| *said));
+    let (status, next) = match said {
+        Ok(Some(Asked::Granted)) => (
+            "granted",
+            "The user added the secret and gave you access. Call list_presets to see it.",
+        ),
+        Ok(Some(Asked::Done)) => (
+            "done",
+            "The user says it is done. Call list_presets to see what you may do now.",
+        ),
+        Ok(Some(Asked::Denied)) => (
+            "denied",
+            "The user did not give this access. Do not try again; ask them how to go on.",
+        ),
+        Err(_) => (
+            "waiting",
+            "The user did not answer yet. Tell them you are waiting. Call request_access \
+             again with the same service to go on waiting, or list_presets when they say it \
+             is done.",
+        ),
+        // agentkeys took the question back.
+        Ok(None) if !broker.serving() => {
+            return Err(McpError::invalid_request(not_serving(broker), None));
+        }
+        Ok(None) => {
+            return Err(McpError::invalid_request(
+                "agentkeys dropped this request; ask the user before you try again",
+                None,
+            ));
+        }
+    };
+    Ok(CallToolResult::structured(
+        json!({ "status": status, "next": next }),
+    ))
 }
 
 #[derive(Deserialize)]

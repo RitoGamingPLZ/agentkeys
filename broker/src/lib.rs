@@ -15,7 +15,7 @@ pub mod log;
 pub mod server;
 pub mod vault;
 
-pub use approvals::{Answer, Approvals, Pending, PendingKind, Scope, Source};
+pub use approvals::{Answer, Approvals, Auth, Pending, PendingKind, Scope, Source};
 pub use book::{Book, Grant, Level, Role, SecretEntry, SendAs};
 pub use broker::{Activity, Broker, SessionInfo, UNLOCK_MINUTES};
 pub use vault::{Kdf, VaultState};
