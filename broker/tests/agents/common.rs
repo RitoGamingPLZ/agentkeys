@@ -51,7 +51,7 @@ pub(crate) fn secret(name: &str, project: Option<&str>, base_url: &str) -> Secre
         base_url: base_url.into(),
         paths: vec![],
         always_ask: false,
-        headers: Default::default(),
+        headers: BTreeMap::default(),
         form: false,
         send: SendAs::Bearer,
     }
@@ -335,7 +335,7 @@ pub(crate) struct Failing {
 }
 
 impl Failing {
-    pub(crate) fn check(&self, broken: &Mutex<Option<&str>>, name: &str) -> Result<()> {
+    fn check(broken: &Mutex<Option<&str>>, name: &str) -> Result<()> {
         match *broken.lock().unwrap() {
             Some(prefix) if name.starts_with(prefix) => Err(WardenError::Keychain("gone".into())),
             _ => Ok(()),
@@ -345,17 +345,17 @@ impl Failing {
 
 impl KeychainStore for Failing {
     fn set(&self, name: &str, value: Secret) -> Result<()> {
-        self.check(&self.set, name)?;
+        Self::check(&self.set, name)?;
         self.inner.set(name, value)
     }
 
     fn get(&self, name: &str) -> Result<Option<Secret>> {
-        self.check(&self.get, name)?;
+        Self::check(&self.get, name)?;
         self.inner.get(name)
     }
 
     fn delete(&self, name: &str) -> Result<()> {
-        self.check(&self.delete, name)?;
+        Self::check(&self.delete, name)?;
         self.inner.delete(name)
     }
 

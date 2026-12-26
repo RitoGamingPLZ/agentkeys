@@ -3,7 +3,7 @@
 use slint::winit_030::winit;
 
 /// The attributes of the window, before it is made.
-pub fn attributes(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+pub(crate) fn attributes(a: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
     use winit::window::{WindowButtons, WindowLevel};
     let a = a
         .with_active(false)
@@ -20,13 +20,14 @@ pub fn attributes(a: winit::window::WindowAttributes) -> winit::window::WindowAt
 /// Between making and showing the window: it must not take the keyboard when
 /// it appears, and X11 is told to show it on all workspaces.
 #[cfg(target_os = "linux")]
-pub fn before_shown(window: &winit::window::Window) {
+pub(crate) fn before_shown(window: &winit::window::Window) {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
     use x11rb::wrapper::ConnectionExt as _;
 
     let id = match window.window_handle().map(|h| h.as_raw()) {
+        #[expect(clippy::cast_possible_truncation, reason = "X11 ids have 32 bits")]
         Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
         Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
         // Wayland: the compositor decides.
@@ -52,10 +53,10 @@ pub fn before_shown(window: &winit::window::Window) {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn before_shown(_: &winit::window::Window) {}
+pub(crate) fn before_shown(_: &winit::window::Window) {}
 
 /// The window is on screen: ask for what a window manager ignores before.
-pub fn shown(window: &winit::window::Window) {
+pub(crate) fn shown(window: &winit::window::Window) {
     use winit::window::{UserAttentionType, WindowLevel};
     window.set_window_level(WindowLevel::Normal);
     window.set_window_level(WindowLevel::AlwaysOnTop);
@@ -63,7 +64,7 @@ pub fn shown(window: &winit::window::Window) {
 }
 
 /// macOS: no Dock icon, and the app in front keeps the keyboard.
-pub fn event_loop(builder: slint::BackendSelector) -> slint::BackendSelector {
+pub(crate) fn event_loop(builder: slint::BackendSelector) -> slint::BackendSelector {
     #[cfg(target_os = "macos")]
     let builder = {
         use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};

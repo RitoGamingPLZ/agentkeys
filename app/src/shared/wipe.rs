@@ -3,8 +3,17 @@
 //! field, its undo list, the event's text) that this program cannot reach.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::mem::MaybeUninit;
 
-pub struct Wiping;
+#[derive(Debug)]
+pub(crate) struct Wiping;
+
+/// A plain fill, fast in a release build, and a barrier so that the compiler
+/// may not drop it. The bytes need not have been written before.
+fn wipe_slice(bytes: &mut [MaybeUninit<u8>]) {
+    bytes.fill(MaybeUninit::new(0));
+    zeroize::optimization_barrier(bytes);
+}
 
 // SAFETY: every call goes to the system allocator with the same arguments.
 // `realloc` is the trait's own: a new block, a copy and `dealloc`, so the old
@@ -21,12 +30,26 @@ unsafe impl GlobalAlloc for Wiping {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` is a block of `layout.size()` bytes that is given up.
-        unsafe {
-            ptr.write_bytes(0, layout.size());
-            // Keeps the compiler from dropping the write before the free.
-            std::hint::black_box(ptr);
-            System.dealloc(ptr, layout);
+        if layout.size() > 0 {
+            // SAFETY: `ptr` is a block of `layout.size()` bytes that is given
+            // up, so nothing else reads or writes it. Some may be unwritten,
+            // hence `MaybeUninit`.
+            wipe_slice(unsafe { std::slice::from_raw_parts_mut(ptr.cast(), layout.size()) });
         }
+        // SAFETY: the caller's promise about `ptr` and `layout` holds.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_byte_is_zeroed() {
+        let mut bytes = [MaybeUninit::new(0xAA_u8); 100];
+        wipe_slice(&mut bytes);
+        // SAFETY: every byte was written.
+        assert!(bytes.iter().all(|b| unsafe { b.assume_init() } == 0));
     }
 }

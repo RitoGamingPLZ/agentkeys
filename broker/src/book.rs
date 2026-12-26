@@ -122,6 +122,11 @@ impl SecretEntry {
     /// The entry in the OS credential store that holds the value. It names
     /// everything that decides where and how the value may go, and the vault
     /// seals the value to this name: under other settings there is no value.
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "strings and booleans always serialise"
+    )]
+    #[must_use]
     pub fn keychain_name(&self) -> String {
         let v1 = (
             "agentkeys binding v1",
@@ -144,7 +149,7 @@ impl SecretEntry {
         format!("secret/{}@{hash}", self.name)
     }
 
-    fn preset(&self, name: String, methods: &[&str], level: Level) -> Result<Preset> {
+    fn preset(&self, name: &str, methods: &[&str], level: Level) -> Result<Preset> {
         let secret = self.keychain_name();
         let auth = match &self.send {
             SendAs::Bearer => json!({ "type": "bearer", "secret": secret }),
@@ -156,7 +161,7 @@ impl SecretEntry {
             }
             SendAs::Query { name } => json!({ "type": "query", "name": name, "secret": secret }),
         };
-        let auto = level == Level::Allow && !self.always_ask;
+        let is_auto = level == Level::Allow && !self.always_ask;
         // From JSON, so that a field added upstream takes its own default.
         serde_json::from_value(json!({
             "name": name,
@@ -166,7 +171,7 @@ impl SecretEntry {
             "auth": auth,
             "allowed_paths": self.paths,
             "allowed_methods": methods,
-            "approval": if auto { "auto" } else { "prompt" },
+            "approval": if is_auto { "auto" } else { "prompt" },
             "approval_window_seconds": (!self.always_ask).then_some(WINDOW_SECONDS),
             "max_response_bytes": MAX_ANSWER_BYTES,
             "headers": self.headers,
@@ -177,20 +182,24 @@ impl SecretEntry {
 }
 
 impl Role {
+    #[must_use]
     pub fn id(&self) -> String {
         role_id(&self.project, &self.name)
     }
 }
 
+#[must_use]
 pub fn role_id(project: &str, name: &str) -> String {
     format!("{project}/{name}")
 }
 
 impl Book {
+    #[must_use]
     pub fn role(&self, id: &str) -> Option<&Role> {
         self.role.iter().find(|r| r.id() == id)
     }
 
+    #[must_use]
     pub fn secret(&self, name: &str) -> Option<&SecretEntry> {
         self.secret.iter().find(|s| s.name == name)
     }
@@ -198,6 +207,7 @@ impl Book {
     /// `role` as a session holds it: its own grants and those of its `also`
     /// roles and of `extra` (role ids), per secret the higher level of read
     /// and of write. `None`: one of them is no role of this project.
+    #[must_use]
     pub fn merged(&self, role: &Role, extra: &[String]) -> Option<Role> {
         let mut out = role.clone();
         let also = role.also.iter().map(|name| role_id(&role.project, name));
@@ -214,6 +224,7 @@ impl Book {
 
     /// The grants of `role` itself that give anything: of secrets that are
     /// there and that its project may be granted.
+    #[must_use]
     pub fn reached(&self, role: &Role) -> BTreeMap<String, Grant> {
         role.grants
             .iter()
@@ -225,6 +236,10 @@ impl Book {
     /// What `role` may do, as the presets mcp-warden enforces. A grant of a
     /// secret that is gone, or that belongs to another project, gives
     /// nothing, whatever the file says.
+    ///
+    /// # Errors
+    ///
+    /// A secret's settings do not make a preset.
     pub fn presets(&self, role: &Role) -> Result<Vec<Preset>> {
         let mut out = Vec::new();
         for (name, grant) in &role.grants {
@@ -235,14 +250,14 @@ impl Book {
             // a while" given for reading must never cover a change.
             if (grant.read, grant.write) == (Level::Allow, Level::Allow) {
                 let methods: Vec<&str> = READ.into_iter().chain(WRITE).collect();
-                out.push(secret.preset(name.clone(), &methods, Level::Allow)?);
+                out.push(secret.preset(name, &methods, Level::Allow)?);
                 continue;
             }
             if grant.read != Level::Off {
-                out.push(secret.preset(format!("{name}.read"), &READ, grant.read)?);
+                out.push(secret.preset(&format!("{name}.read"), &READ, grant.read)?);
             }
             if grant.write != Level::Off {
-                out.push(secret.preset(format!("{name}.write"), &WRITE, grant.write)?);
+                out.push(secret.preset(&format!("{name}.write"), &WRITE, grant.write)?);
             }
         }
         Ok(out)
@@ -250,6 +265,10 @@ impl Book {
 
     /// Everything the app may save must hold here; `kc` must already have
     /// every secret's value.
+    ///
+    /// # Errors
+    ///
+    /// Something in the book breaks a rule; the message says which.
     pub fn validate(&self, kc: &dyn KeychainStore) -> Result<()> {
         let mut seen = HashSet::new();
         for s in &self.secret {
@@ -289,7 +308,7 @@ impl Book {
             preset: self
                 .secret
                 .iter()
-                .map(|s| s.preset(s.name.clone(), &all, Level::Ask))
+                .map(|s| s.preset(&s.name, &all, Level::Ask))
                 .collect::<Result<_>>()?,
             ..Config::default()
         }
@@ -349,6 +368,10 @@ fn reaches(s: &SecretEntry, project: &str) -> bool {
 /// Lowercase letters, digits, - and _: names go into preset names, prompts,
 /// shell commands and credential-store entries. No '.', which separates
 /// `.read` and `.write`, and no '/', which separates project and role.
+///
+/// # Errors
+///
+/// `name` is not such a name.
 pub fn check_name(what: &str, name: &str) -> Result<()> {
     let ok = (1..=40).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -371,7 +394,7 @@ fn bad<T>(message: String) -> Result<T> {
 mod tests {
     use super::*;
 
-    fn entry(extra: serde_json::Value) -> SecretEntry {
+    fn entry(extra: &serde_json::Value) -> SecretEntry {
         let mut v = json!({
             "name": "shop",
             "project": "web",
@@ -390,17 +413,17 @@ mod tests {
     #[test]
     fn the_name_of_a_stored_value_does_not_change() {
         assert_eq!(
-            entry(json!({})).keychain_name(),
+            entry(&json!({})).keychain_name(),
             "secret/shop@51dcc38cad3a776454b72355808f846faf473aaf757f7e3d7af01c91a66fba2a"
         );
     }
 
     #[test]
     fn each_newer_setting_changes_the_name() {
-        let old = entry(json!({})).keychain_name();
-        let form = entry(json!({ "form": true })).keychain_name();
-        let one = entry(json!({ "headers": { "x-v": "1" } })).keychain_name();
-        let two = entry(json!({ "headers": { "x-v": "2" } })).keychain_name();
+        let old = entry(&json!({})).keychain_name();
+        let form = entry(&json!({ "form": true })).keychain_name();
+        let one = entry(&json!({ "headers": { "x-v": "1" } })).keychain_name();
+        let two = entry(&json!({ "headers": { "x-v": "2" } })).keychain_name();
         let names = HashSet::from([old, form, one, two]);
         assert_eq!(names.len(), 4);
     }
@@ -410,7 +433,7 @@ mod tests {
         let file = "[[role]]\nproject = \"shop\"\nname = \"reader\"\ntoken_sha256 = \"x\"\n\
                     terminal = true\n";
         let book: Book = toml::from_str(file).unwrap();
-        assert!(book.role[0].also.is_empty());
+        assert_eq!(book.role[0].also.len(), 0);
         assert_eq!(toml::to_string(&book).unwrap(), file);
     }
 

@@ -4,7 +4,7 @@
 //! labels, as a screen reader would find them.
 
 use crate::app::{APP, App, Then, with};
-use crate::{Focus, Main, Ui, wire};
+use crate::{Focus, Main, PanelKind, Tab, Ui, wire};
 use agentkeys_channel::{Answer, Command};
 use chrono::{DateTime, Duration as Time, SecondsFormat, Utc};
 use i_slint_backend_testing::{ElementHandle, ElementQuery};
@@ -20,6 +20,7 @@ const PASSWORD: &str = "correct horse battery";
 
 /* ---- the made-up core ---- */
 
+#[expect(clippy::struct_excessive_bools, reason = "a made-up core's switches")]
 struct Core {
     /// When it was unlocked. It stays the same, as in the real core.
     began: DateTime<Utc>,
@@ -47,13 +48,13 @@ fn later(seconds: i64) -> String {
 
 impl Core {
     /// "new", "locked", "empty" or "filled".
-    fn new(scene: &str) -> Core {
+    fn new(scene: &str) -> Self {
         let vault = match scene {
             "new" => "new",
             "locked" => "locked",
             _ => "unlocked",
         };
-        let mut core = Core {
+        let mut core = Self {
             began: Utc::now(),
             vault,
             password: PASSWORD.into(),
@@ -156,11 +157,11 @@ impl Core {
                 json!({"data": "{\"id\":1,\"note\":\"text\"},\n".repeat(200), "data_cut": true}),
             ),
             "access" => {
-                q = json!({"kind": "access", "service": "Vercel", "reason": "I need to read the build logs.", "url": "https://api.vercel.example.net", "needs": "read"})
+                q = json!({"kind": "access", "service": "Vercel", "reason": "I need to read the build logs.", "url": "https://api.vercel.example.net", "needs": "read"});
             }
             "unlock" => q = json!({"kind": "unlock", "expires_at": later(120)}),
             "role" => {
-                q = json!({"kind": "role", "role": "shop/reader", "session": 7, "wanted": "shop/builder", "reason": "I have to deploy the fix.", "grants": {"github": {"read": "allow", "write": "ask"}}, "expires_at": later(120)})
+                q = json!({"kind": "role", "role": "shop/reader", "session": 7, "wanted": "shop/builder", "reason": "I have to deploy the fix.", "grants": {"github": {"read": "allow", "write": "ask"}}, "expires_at": later(120)});
             }
             "hostile" => set(
                 &mut q,
@@ -233,6 +234,7 @@ impl Core {
         self.vault = "unlocked";
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per command")]
     fn run(&mut self, command: Command) -> Result<Value, String> {
         let strong = |p: &str| {
             if ["passwordpassword", "aaaaaaaaaaaa"].contains(&p) {
@@ -419,9 +421,10 @@ impl Window {
                 None => quiet += 1,
                 Some((command, then)) => {
                     quiet = 0;
-                    let changes = !matches!(command, Command::Overview {} | Command::Activity {});
+                    let may_change =
+                        !matches!(command, Command::Overview {} | Command::Activity {});
                     let said = self.core.borrow_mut().run(command);
-                    let changed = changes && said.is_ok();
+                    let changed = may_change && said.is_ok();
                     with(move |app, _| then(app, said));
                     if changed {
                         with(|app, _| app.refresh());
@@ -573,8 +576,8 @@ impl Window {
         self.ui.global::<Focus>().get_has().into()
     }
 
-    fn panel(&self) -> String {
-        self.ui.global::<Ui>().get_panel().into()
+    fn panel(&self) -> PanelKind {
+        self.ui.global::<Ui>().get_panel()
     }
 
     fn enabled(&self, label: &str) -> bool {
@@ -590,10 +593,12 @@ impl Window {
         self.core.borrow().answered.len()
     }
 
+    #[expect(clippy::unused_self, reason = "reads as a question to the window")]
     fn writes(&self) -> u64 {
         APP.with(|a| a.borrow().as_ref().unwrap().writes)
     }
 
+    #[expect(clippy::unused_self, reason = "reads as a question to the window")]
     fn offset(&self, key: &str) -> f32 {
         APP.with(|a| a.borrow().as_ref().unwrap().offset(key).unwrap())
     }
@@ -633,7 +638,7 @@ fn create_password_opens_the_app_and_the_fields_leave() {
     let w = start(Core::new("new"));
     w.create_password(PASSWORD, PASSWORD);
     assert!(w.text().contains("No secrets yet"));
-    assert!(w.passwords().is_empty());
+    assert_eq!(w.passwords(), [] as [String; 0]);
 }
 
 #[test]
@@ -650,7 +655,7 @@ fn a_secret_is_added() {
         "https://api.github.com"
     );
     assert!(w.text().contains("github"));
-    assert_eq!(w.panel(), "");
+    assert_eq!(w.panel(), PanelKind::None);
     assert!(!w.text().contains("ghp_test_value"));
 }
 
@@ -660,13 +665,13 @@ fn a_panel_takes_the_focus_closes_with_escape_and_gives_it_back() {
     w.focus("secret:github");
     assert_eq!(w.focused(), "secret:github");
     w.key(Key::Return);
-    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.panel(), PanelKind::Secret);
     assert_ne!(w.focused(), "secret:github");
     w.type_into("Secret value", "typed");
     w.key(Key::Escape);
-    assert_eq!(w.panel(), "");
+    assert_eq!(w.panel(), PanelKind::None);
     assert_eq!(w.focused(), "secret:github");
-    assert!(w.passwords().is_empty());
+    assert_eq!(w.passwords(), [] as [String; 0]);
     w.press("github");
     assert_eq!(w.value("Secret value"), "");
 }
@@ -682,7 +687,7 @@ fn a_new_role_shows_its_token_once() {
     let save = w.all("Add role").pop().unwrap();
     save.invoke_accessible_default_action();
     w.settle();
-    assert_eq!(w.panel(), "connect");
+    assert_eq!(w.panel(), PanelKind::Connect);
     let token = format!("Authorization: Bearer ak_{:048x}", 1);
     assert!(w.value("Instructions").contains(&token), "{}", w.text());
 }
@@ -786,7 +791,7 @@ fn locking_closes_an_open_panel() {
     w.press("github");
     w.type_into("Secret value", "typed");
     w.change(|c| c.vault = "locked");
-    assert_eq!(w.panel(), "");
+    assert_eq!(w.panel(), PanelKind::None);
     assert!(!w.text().contains("typed"));
 }
 
@@ -1024,7 +1029,7 @@ fn a_secret_without_a_value_says_so_in_the_list() {
 }
 
 /// A request for access: `more` over one for reading.
-fn wants(w: &Window, service: &str, more: Value) -> u64 {
+fn wants(w: &Window, service: &str, more: &Value) -> u64 {
     // Tall enough for the whole form.
     w.ui.window().set_size(LogicalSize::new(980.0, 1400.0));
     let mut q = json!({"kind": "access", "service": service, "reason": "r", "url": null,
@@ -1061,10 +1066,10 @@ fn the_form_of_a_known_service_needs_only_the_value() {
     let id = wants(
         &w,
         "Stripe (test)",
-        json!({"name": "payments", "auth": "query"}),
+        &json!({"name": "payments", "auth": "query"}),
     );
     open_for(&w, id);
-    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.panel(), PanelKind::Secret);
     assert_eq!(w.value("Name"), "stripe");
     assert_eq!(w.value("Project"), "shop");
     assert_eq!(w.value("API address"), "https://api.stripe.com");
@@ -1075,7 +1080,7 @@ fn the_form_of_a_known_service_needs_only_the_value() {
     assert!(!text.contains("Use this address"));
     assert!(typed_into(&w, "Secret value"));
     w.press("Save");
-    assert_eq!(w.panel(), "");
+    assert_eq!(w.panel(), PanelKind::None);
     let core = w.core.borrow();
     let secret = core.secrets.last().unwrap();
     // Our own list says how it is sent, not the agent.
@@ -1086,7 +1091,7 @@ fn the_form_of_a_known_service_needs_only_the_value() {
         core.roles[0]["grants"]["stripe"],
         json!({"read": "ask", "write": "off"})
     );
-    assert!(core.pending.is_empty());
+    assert_eq!(core.pending, [] as [Value; 0]);
     drop(core);
     assert!(!w.text().contains("asks for access"));
 }
@@ -1098,7 +1103,7 @@ fn an_unknown_service_takes_what_the_agent_says_but_not_the_address() {
     let id = wants(
         &w,
         "Acme",
-        json!({"url": url, "name": "github", "needs": "change", "auth": "header",
+        &json!({"url": url, "name": "github", "needs": "change", "auth": "header",
             "auth_name": "x-acme-key"}),
     );
     w.press("Add a secret");
@@ -1129,7 +1134,7 @@ fn another_host_than_the_known_one_is_said_and_not_offered() {
     let id = wants(
         &w,
         "Vercel",
-        json!({"url": "https://api.vercel.example.net"}),
+        &json!({"url": "https://api.vercel.example.net"}),
     );
     open_for(&w, id);
     assert_eq!(w.value("API address"), "https://api.vercel.com");
@@ -1146,13 +1151,13 @@ fn another_host_than_the_known_one_is_said_and_not_offered() {
 #[test]
 fn a_secret_for_a_request_must_give_access() {
     let w = start(Core::new("filled"));
-    let id = wants(&w, "Stripe", json!({}));
+    let id = wants(&w, "Stripe", &json!({}));
     open_for(&w, id);
     w.type_into("Secret value", "k");
     w.choose("Access: read", -1);
     w.press("Save");
     assert!(w.text().contains("Let the role read or change with it"));
-    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.panel(), PanelKind::Secret);
     assert_eq!(w.core.borrow().secrets.len(), 3);
     w.choose("Access: change", 2);
     w.press("Save");
@@ -1165,11 +1170,11 @@ fn a_secret_for_a_request_must_give_access() {
 #[test]
 fn a_form_asked_for_while_locked_opens_after_unlocking() {
     let w = start(Core::new("locked"));
-    let id = wants(&w, "Stripe", json!({}));
+    let id = wants(&w, "Stripe", &json!({}));
     open_for(&w, id);
-    assert_eq!(w.panel(), "");
+    assert_eq!(w.panel(), PanelKind::None);
     w.unlock(PASSWORD);
-    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.panel(), PanelKind::Secret);
     assert_eq!(w.value("Name"), "stripe");
 }
 
@@ -1178,14 +1183,14 @@ fn an_open_panel_is_not_touched_and_done_is_no_refusal() {
     let w = start(Core::new("filled"));
     w.press("github");
     w.type_into("Secret value", "typed");
-    let id = wants(&w, "Stripe", json!({}));
+    let id = wants(&w, "Stripe", &json!({}));
     open_for(&w, id);
     assert_eq!(w.value("Name"), "github");
     assert_eq!(w.value("Secret value"), "typed");
     // Nor is it opened later.
     w.press("Close");
     w.emit();
-    assert_eq!(w.panel(), "");
+    assert_eq!(w.panel(), PanelKind::None);
     w.press("Done");
     assert_eq!(w.core.borrow().answered, [(id, Answer::Once)]);
     // The button of the header opens a form that answers nothing.
@@ -1292,7 +1297,7 @@ fn accepting_an_outside_change_lists_the_roles_to_connect_again() {
     assert!(w.text().contains("shop/builder (new token made)"));
     // A second token would stop the first: it asks before that.
     w.press("Connect shop/builder");
-    assert_eq!(w.panel(), "token");
+    assert_eq!(w.panel(), PanelKind::Token);
     assert!(w.all("Instructions").is_empty());
     assert!(w.text().contains("old token stops working"));
     w.press("Cancel");
@@ -1308,7 +1313,7 @@ fn a_port_warning_leads_to_new_tokens_and_can_be_dismissed() {
     let said = "Another program used agentkeys' address. If you did not expect this, make new tokens for your roles.";
     assert!(w.text().contains(said));
     w.press("Make new tokens");
-    assert_eq!(w.ui.global::<Ui>().get_tab(), "roles");
+    assert_eq!(w.ui.global::<Ui>().get_tab(), Tab::Roles);
     assert!(w.text().contains(said));
     w.press("Dismiss");
     assert!(!w.core.borrow().port);
@@ -1374,7 +1379,7 @@ fn new_data_keeps_the_panel_scroll_search_and_focus() {
             let mut s = c.secrets[0].clone();
             s["name"] = json!(name);
             c.secrets.push(s);
-        })
+        });
     };
     // Scroll the list and take a row.
     w.ui.window().dispatch_event(WindowEvent::PointerScrolled {
@@ -1395,7 +1400,7 @@ fn new_data_keeps_the_panel_scroll_search_and_focus() {
     w.key(Key::Return);
     w.type_into("What it is for", "half typed");
     add("more-98");
-    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.panel(), PanelKind::Secret);
     assert_eq!(w.value("What it is for"), "half typed");
     w.key(Key::Escape);
     assert_eq!(row(name), at);
@@ -1453,7 +1458,7 @@ fn headers_and_form_data_are_set_by_a_preset_and_kept_by_an_edit() {
     });
     w.press("anthropic");
     w.press("Save");
-    assert_eq!(w.panel(), "");
+    assert_eq!(w.panel(), PanelKind::None);
     assert_eq!(saved("anthropic")["headers"], headers);
     assert_eq!(saved("anthropic")["form"], true);
 }
@@ -1480,7 +1485,7 @@ fn a_header_without_a_colon_is_refused() {
         "{}",
         w.text()
     );
-    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.panel(), PanelKind::Secret);
 }
 
 #[test]
@@ -1557,4 +1562,25 @@ fn nothing_is_cut_off_at_the_smallest_size() {
             assert!(right <= wide, "{name} ends at {right} of {wide}");
         }
     }
+}
+
+#[test]
+fn a_choice_behind_a_panel_is_off_and_does_nothing() {
+    let w = start(Core::new("filled"));
+    w.press("Settings");
+    w.ui.window().set_size(LogicalSize::new(980.0, 1400.0));
+    w.settle();
+    assert!(w.enabled("5 days"));
+    w.ui.global::<Ui>().set_panel(PanelKind::Token);
+    w.settle();
+    assert_eq!(w.find("5 days").accessible_enabled(), Some(false));
+    w.press("5 days");
+    assert_eq!(w.core.borrow().unlock_minutes, 1440);
+}
+
+#[test]
+fn the_question_box_has_a_name_for_a_screen_reader() {
+    let w = start(Core::new("filled"));
+    w.change(|c| c.ask("tiny"));
+    w.find("Question from shop/builder (claude-code 3.1.0)");
 }

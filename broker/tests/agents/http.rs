@@ -38,7 +38,7 @@ fn add(w: &World, entry: SecretEntry) -> String {
         .unwrap()
 }
 
-fn post(agent: &Agent, preset: &str, body: Value) -> tokio::task::JoinHandle<Value> {
+fn post(agent: &Agent, preset: &str, body: &Value) -> tokio::task::JoinHandle<Value> {
     let agent = agent.clone();
     let args = json!({ "preset_name": preset, "method": "POST", "path": "/v1/things",
                        "body": body });
@@ -68,7 +68,7 @@ async fn fixed_headers_are_shown_and_sent_beside_the_key() {
         .await;
     let token = add(&w, claude(&w.api.uri()));
     let agent = Agent::connect(&w, &token).await;
-    let call = post(&agent, "claude.write", json!({ "max_tokens": 5 }));
+    let call = post(&agent, "claude.write", &json!({ "max_tokens": 5 }));
     let (id, kind) = question(&w).await;
     assert_eq!(
         shown(&kind),
@@ -131,7 +131,7 @@ async fn what_cannot_be_form_data_is_refused_without_asking() {
             "override the HTTP method",
         ),
     ] {
-        let answer = post(&agent, "stripe.write", body.clone()).await.unwrap();
+        let answer = post(&agent, "stripe.write", &body).await.unwrap();
         assert!(answer.to_string().contains(why), "{body}: {answer}");
         assert!(w.broker.approvals.list().is_empty());
     }

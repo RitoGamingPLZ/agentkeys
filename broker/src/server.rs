@@ -41,7 +41,7 @@ use tokio::sync::watch;
 pub const DEFAULT_PORT: u16 = 47321;
 
 /// An agent may sit idle for most of a day and then carry on.
-const SESSION_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
+const SESSION_IDLE: Duration = Duration::from_hours(12);
 
 /// What a session of a gone token still has to send.
 const LAST_ANSWERS: Duration = Duration::from_secs(1);
@@ -49,6 +49,9 @@ const LAST_ANSWERS: Duration = Duration::from_secs(1);
 /// How much of a refused request is still read, and for how long.
 const REFUSED_BYTES: usize = 64 * 1024;
 const REFUSED_WAIT: Duration = Duration::from_millis(500);
+
+/// What a lock of the server says when a thread panicked while holding it.
+const POISONED: &str = "server lock poisoned";
 
 /// The most sessions of one role. Opening one more ends the one idle longest.
 const MAX_SESSIONS: usize = 20;
@@ -84,7 +87,7 @@ struct Service {
 
 impl Service {
     fn touch(&self, id: &str) {
-        let mut used = self.used.lock().unwrap();
+        let mut used = self.used.lock().expect(POISONED);
         if let Some(at) = used.iter().position(|s| s == id) {
             let id = used.remove(at);
             used.push(id);
@@ -94,18 +97,18 @@ impl Service {
     /// Count the new session `id` in, ending the longest idle beyond the
     /// limit.
     async fn opened(&self, id: &str) {
-        let known = self.used.lock().unwrap().clone();
+        let known = self.used.lock().expect(POISONED).clone();
         // Ended since: by the agent, or for being idle too long.
         for old in known {
             if !matches!(
                 self.sessions.has_session(&old.as_str().into()).await,
                 Ok(true)
             ) {
-                self.used.lock().unwrap().retain(|s| *s != old);
+                self.used.lock().expect(POISONED).retain(|s| *s != old);
             }
         }
         let over: Vec<String> = {
-            let mut used = self.used.lock().unwrap();
+            let mut used = self.used.lock().expect(POISONED);
             used.push(id.to_string());
             let extra = used.len().saturating_sub(MAX_SESSIONS);
             used.drain(..extra).collect()
@@ -116,7 +119,7 @@ impl Service {
     }
 
     async fn end(&self) {
-        let all = std::mem::take(&mut *self.used.lock().unwrap());
+        let all = std::mem::take(&mut *self.used.lock().expect(POISONED));
         for id in all {
             self.close(&id).await;
         }
@@ -131,6 +134,10 @@ impl Service {
 
 /// Listen on the server's port. A port another program holds is remembered:
 /// that program now gets what agents send there.
+///
+/// # Errors
+///
+/// The port cannot be listened on.
 pub async fn bind(broker: &Broker, port: u16) -> std::io::Result<tokio::net::TcpListener> {
     let bound = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
     if let Err(e) = &bound
@@ -142,6 +149,10 @@ pub async fn bind(broker: &Broker, port: u16) -> std::io::Result<tokio::net::Tcp
 }
 
 /// Serve on `listener`, which must be bound to a loopback address.
+///
+/// # Errors
+///
+/// The address is not a loopback one, or serving fails.
 pub async fn serve(broker: Arc<Broker>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
     run(broker, listener, None).await
 }
@@ -150,6 +161,10 @@ pub async fn serve(broker: Arc<Broker>, listener: tokio::net::TcpListener) -> st
 /// of the app asks the first for its window. It takes no token and no body
 /// and says nothing, so any program on this computer can open the window and
 /// do nothing else.
+///
+/// # Errors
+///
+/// As [`serve`].
 pub async fn serve_with_show(
     broker: Arc<Broker>,
     listener: tokio::net::TcpListener,
@@ -201,15 +216,18 @@ async fn end_old_sessions(gate: &Gate, mut changed: watch::Receiver<u64>) {
     while changed.changed().await.is_ok() {
         let book = gate.broker.book();
         let mut old = Vec::new();
-        gate.services.lock().unwrap().retain(|role, service| {
-            let current = book
-                .role(role)
-                .is_some_and(|r| r.token_sha256 == service.token_hash);
-            if !current {
-                old.push(service.clone());
-            }
-            current
-        });
+        gate.services
+            .lock()
+            .expect(POISONED)
+            .retain(|role, service| {
+                let current = book
+                    .role(role)
+                    .is_some_and(|r| r.token_sha256 == service.token_hash);
+                if !current {
+                    old.push(service.clone());
+                }
+                current
+            });
         for service in old {
             end_soon(service);
         }
@@ -221,7 +239,7 @@ async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
         Ok(service) => service,
         Err(refused) => {
             read_rest(request).await;
-            return refused;
+            return *refused;
         }
     };
     let session = |headers: &axum::http::HeaderMap| {
@@ -252,8 +270,7 @@ async fn read_rest(request: Request) {
 }
 
 /// The MCP service of the role `request` is for, or why it is refused.
-#[allow(clippy::result_large_err)]
-fn admit(gate: &Gate, request: &Request) -> std::result::Result<Arc<Service>, Response> {
+fn admit(gate: &Gate, request: &Request) -> std::result::Result<Arc<Service>, Box<Response>> {
     let header = |name| request.headers().get(name).and_then(|v| v.to_str().ok());
     // A web page can reach a loopback port, directly or by pointing its own
     // name here (DNS rebinding). Agents are programs: they send this
@@ -263,16 +280,17 @@ fn admit(gate: &Gate, request: &Request) -> std::result::Result<Arc<Service>, Re
         format!("localhost:{}", gate.port),
     ];
     if !header(header::HOST).is_some_and(|h| ours.iter().any(|o| o.eq_ignore_ascii_case(h))) {
-        return Err(refuse(StatusCode::MISDIRECTED_REQUEST, "wrong Host header"));
+        let why = refuse(StatusCode::MISDIRECTED_REQUEST, "wrong Host header");
+        return Err(why.into());
     }
     if request.headers().contains_key(header::ORIGIN) {
-        return Err(refuse(StatusCode::FORBIDDEN, "web pages may not connect"));
+        return Err(refuse(StatusCode::FORBIDDEN, "web pages may not connect").into());
     }
     if request.uri().path() == "/show" {
-        return Err(gate.show(request));
+        return Err(gate.show(request).into());
     }
     if request.uri().path() != "/mcp" {
-        return Err(refuse(StatusCode::NOT_FOUND, "the MCP endpoint is /mcp"));
+        return Err(refuse(StatusCode::NOT_FOUND, "the MCP endpoint is /mcp").into());
     }
     let Some((role, token_hash)) = header(header::AUTHORIZATION)
         .and_then(|v| v.split_once(' '))
@@ -282,7 +300,8 @@ fn admit(gate: &Gate, request: &Request) -> std::result::Result<Arc<Service>, Re
         return Err(refuse(
             StatusCode::UNAUTHORIZED,
             "unknown role token; ask the user to connect this agent in agentkeys",
-        ));
+        )
+        .into());
     };
     Ok(gate.service(role, token_hash))
 }
@@ -302,7 +321,7 @@ impl Gate {
         if request.body().size_hint().exact() != Some(0) {
             return refuse(StatusCode::BAD_REQUEST, "no body is taken");
         }
-        let mut shown = self.shown.lock().unwrap();
+        let mut shown = self.shown.lock().expect(POISONED);
         if shown.is_some_and(|t| t.elapsed() < SHOW_EVERY) {
             return refuse(StatusCode::TOO_MANY_REQUESTS, "asked just now");
         }
@@ -312,7 +331,7 @@ impl Gate {
     }
 
     fn service(&self, role: String, token_hash: String) -> Arc<Service> {
-        let mut services = self.services.lock().unwrap();
+        let mut services = self.services.lock().expect(POISONED);
         if let Some(service) = services.get(&role)
             && service.token_hash == token_hash
         {
@@ -438,7 +457,7 @@ struct SessionAudit {
 impl AuditSink for SessionAudit {
     fn record_decision(&self, id: i64, decision: AuditDecision) -> Result<()> {
         let note = CALLER
-            .try_with(|c| std::mem::take(&mut *c.note.lock().unwrap()))
+            .try_with(|c| std::mem::take(&mut *c.note.lock().expect(POISONED)))
             .unwrap_or_else(|_| Note::default());
         if let Some(source) = note.answered {
             self.broker.answered(id, source);
@@ -451,7 +470,7 @@ impl AuditSink for SessionAudit {
             Some(Windowed::Opens(windows, preset, window))
                 if decision == AuditDecision::Approved =>
             {
-                windows.lock().unwrap().insert(preset, (window, id));
+                windows.lock().expect(POISONED).insert(preset, (window, id));
             }
             _ => {}
         }
@@ -523,7 +542,7 @@ async fn proxy(
     let mut waited = false;
     let refuse = |why: String| {
         let summary = mcp_warden::executor::summary::http(&args.method, None, &args.path);
-        let err = mcp_warden_core::error::WardenError::Executor(why.clone());
+        let err = WardenError::Executor(why.clone());
         server
             .executor
             .record_refused(&args.preset_name, "proxy_http", &summary, &err);
@@ -827,18 +846,154 @@ impl Drop for Undecided<'_> {
     }
 }
 
+/// What `request_role` says when the session needs no more.
+const HELD: &str = "You have this role already. Call list_presets to see what you may do.";
+
+fn answered(status: &str, next: &str) -> CallToolResult {
+    CallToolResult::structured(json!({ "status": status, "next": next }))
+}
+
+fn refused(e: impl std::fmt::Display) -> McpError {
+    McpError::invalid_request(e.to_string(), None)
+}
+
+/// The session has the role `role`, by id `wanted`, without asking.
+fn holds_role(
+    broker: &Broker,
+    session: &Session,
+    default: &Role,
+    role: &Role,
+    wanted: &str,
+) -> bool {
+    wanted == session.role
+        || default.also.contains(&role.name)
+        || broker.extras(session).iter().any(|id| id == wanted)
+}
+
+/// The answer to a role that the project does not have: the ones it has.
+fn no_such_role(book: &Book, default: &Role) -> McpError {
+    let level = |l: Level| format!("{l:?}").to_lowercase();
+    let list: Vec<String> = book
+        .role
+        .iter()
+        .filter(|r| r.project == default.project && r.name != default.name)
+        .map(|r| {
+            let secrets: Vec<String> = book
+                .reached(r)
+                .iter()
+                .map(|(n, g)| format!("{n}: read {}, write {}", level(g.read), level(g.write)))
+                .collect();
+            format!("{} ({})", r.name, secrets.join("; "))
+        })
+        .collect();
+    McpError::invalid_params(
+        format!(
+            "your project \"{}\" has no such role. Its other roles: {}",
+            default.project,
+            if list.is_empty() {
+                "none".to_string()
+            } else {
+                list.join(", ")
+            }
+        ),
+        None,
+    )
+}
+
+/// A role is only asked for while unlocked: wait for that.
+async fn unlocked_for_role(
+    broker: &Broker,
+    session: &Session,
+    cooling: &str,
+) -> std::result::Result<(), McpError> {
+    match broker.vault_state() {
+        VaultState::New => Err(refused("the user has not set a password in agentkeys yet")),
+        VaultState::Locked => {
+            let client = session.client.get().map_or("", String::as_str);
+            broker
+                .wait_unlock(&session.role, client, cooling)
+                .await
+                .map_err(refused)
+        }
+        VaultState::Unlocked => Ok(()),
+    }
+}
+
+/// Put the question to the person, keep what came of it in the audit log and
+/// tell the agent.
+async fn put_role_question(
+    broker: &Broker,
+    session: &Arc<Session>,
+    audit: &SessionAudit,
+    wanted: &str,
+    reason: &str,
+    cooling: &str,
+) -> std::result::Result<CallToolResult, McpError> {
+    // As it is after the wait.
+    let epoch = broker.epoch();
+    let (book, default) = default_role(broker, session)?;
+    let Some(role) = book.role(wanted) else {
+        return Err(refused("this role no longer exists"));
+    };
+    if holds_role(broker, session, &default, role, wanted) {
+        return Ok(answered("granted", HELD));
+    }
+    let grants = book.reached(role);
+    let event = audit
+        .record_pending(wanted, "request_role", &format!("role {wanted}"))
+        .map_err(refused)?;
+    let holds = || {
+        broker.vault_state() == VaultState::Unlocked && broker.serving() && broker.epoch() == epoch
+    };
+    // Ends the event if the agent gives up on the call.
+    let mut undecided = Undecided(audit, Some(event));
+    let said = broker
+        .approvals
+        .ask_role(session, wanted, reason, grants, holds)
+        .await;
+    undecided.1 = None;
+    let (decision, source) = match &said {
+        Ok(Some((true, source))) => (AuditDecision::Approved, *source),
+        Ok(Some((false, source))) => (AuditDecision::Denied, *source),
+        Ok(None) => (AuditDecision::Timeout, None),
+        Err(_) => (AuditDecision::Failed, None),
+    };
+    if source == Some(Source::App) {
+        broker.answered(event, Source::App);
+    }
+    audit.record_decision(event, decision).map_err(refused)?;
+    said.map_err(refused)?;
+    // No strike when agentkeys itself took the question back.
+    if decision == AuditDecision::Timeout || (decision == AuditDecision::Denied && source.is_some())
+    {
+        broker.approvals.struck(&session.role, cooling);
+    }
+    match decision {
+        AuditDecision::Approved => {
+            broker.approvals.forgive(&session.role, Some(cooling));
+            Ok(answered(
+                "granted",
+                "Call list_presets again: it shows what you may do now. Preset names can \
+                 have changed.",
+            ))
+        }
+        AuditDecision::Timeout => Ok(answered(
+            "timeout",
+            "The user did not answer. Tell them you are waiting and ask before you try again.",
+        )),
+        _ => Ok(answered(
+            "denied",
+            "The user did not give this role. Do not try again; ask them how to go on.",
+        )),
+    }
+}
+
 async fn ask_role(
     broker: &Broker,
     session: &Arc<Session>,
     audit: &SessionAudit,
     arguments: Option<JsonObject>,
 ) -> std::result::Result<CallToolResult, McpError> {
-    let refused = |e: WardenError| McpError::invalid_request(e.to_string(), None);
-    let answered = |status: &str, next: &str| {
-        Ok(CallToolResult::structured(
-            json!({ "status": status, "next": next }),
-        ))
-    };
     session.touch();
     let args: RoleArgs = serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
         .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
@@ -857,41 +1012,10 @@ async fn ask_role(
         role_id(&default.project, asked)
     };
     let Some(role) = book.role(&wanted).filter(|r| r.project == default.project) else {
-        let level = |l: Level| format!("{l:?}").to_lowercase();
-        let list: Vec<String> = book
-            .role
-            .iter()
-            .filter(|r| r.project == default.project && r.name != default.name)
-            .map(|r| {
-                let secrets: Vec<String> = book
-                    .reached(r)
-                    .iter()
-                    .map(|(n, g)| format!("{n}: read {}, write {}", level(g.read), level(g.write)))
-                    .collect();
-                format!("{} ({})", r.name, secrets.join("; "))
-            })
-            .collect();
-        return Err(McpError::invalid_params(
-            format!(
-                "your project \"{}\" has no such role. Its other roles: {}",
-                default.project,
-                if list.is_empty() {
-                    "none".to_string()
-                } else {
-                    list.join(", ")
-                }
-            ),
-            None,
-        ));
+        return Err(no_such_role(&book, &default));
     };
-    let held = |default: &Role| {
-        wanted == session.role
-            || default.also.contains(&role.name)
-            || broker.extras(session).contains(&wanted)
-    };
-    const HELD: &str = "You have this role already. Call list_presets to see what you may do.";
-    if held(&default) {
-        return answered("granted", HELD);
+    if holds_role(broker, session, &default, role, &wanted) {
+        return Ok(answered("granted", HELD));
     }
     let reason = args.reason.as_deref().unwrap_or_default();
     if reason.trim().is_empty() {
@@ -911,79 +1035,6 @@ async fn ask_role(
             None,
         ));
     }
-    match broker.vault_state() {
-        VaultState::New => {
-            return Err(McpError::invalid_request(
-                "the user has not set a password in agentkeys yet",
-                None,
-            ));
-        }
-        VaultState::Locked => {
-            let client = session.client.get().map_or("", String::as_str);
-            broker
-                .wait_unlock(&session.role, client, &cooling)
-                .await
-                .map_err(refused)?;
-        }
-        VaultState::Unlocked => {}
-    }
-    // As it is after the wait.
-    let epoch = broker.epoch();
-    let (book, default) = default_role(broker, session)?;
-    if held(&default) {
-        return answered("granted", HELD);
-    }
-    let Some(grants) = book.role(&wanted).map(|r| book.reached(r)) else {
-        return Err(McpError::invalid_request(
-            "this role no longer exists",
-            None,
-        ));
-    };
-    let event = audit
-        .record_pending(&wanted, "request_role", &format!("role {wanted}"))
-        .map_err(refused)?;
-    let holds = || {
-        broker.vault_state() == VaultState::Unlocked && broker.serving() && broker.epoch() == epoch
-    };
-    // Ends the event if the agent gives up on the call.
-    let mut undecided = Undecided(audit, Some(event));
-    let said = broker
-        .approvals
-        .ask_role(session, &wanted, reason, grants, holds)
-        .await;
-    undecided.1 = None;
-    let (decision, source) = match &said {
-        Ok(Some((true, source))) => (AuditDecision::Approved, *source),
-        Ok(Some((false, source))) => (AuditDecision::Denied, *source),
-        Ok(None) => (AuditDecision::Timeout, None),
-        Err(_) => (AuditDecision::Failed, None),
-    };
-    if source == Some(Source::App) {
-        broker.answered(event, Source::App);
-    }
-    audit.record_decision(event, decision).map_err(refused)?;
-    said.map_err(refused)?;
-    // No strike when agentkeys itself took the question back.
-    if decision == AuditDecision::Timeout || (decision == AuditDecision::Denied && source.is_some())
-    {
-        broker.approvals.struck(&session.role, &cooling);
-    }
-    match decision {
-        AuditDecision::Approved => {
-            broker.approvals.forgive(&session.role, Some(&cooling));
-            answered(
-                "granted",
-                "Call list_presets again: it shows what you may do now. Preset names can \
-                 have changed.",
-            )
-        }
-        AuditDecision::Timeout => answered(
-            "timeout",
-            "The user did not answer. Tell them you are waiting and ask before you try again.",
-        ),
-        _ => answered(
-            "denied",
-            "The user did not give this role. Do not try again; ask them how to go on.",
-        ),
-    }
+    unlocked_for_role(broker, session, &cooling).await?;
+    put_role_question(broker, session, audit, &wanted, reason, &cooling).await
 }

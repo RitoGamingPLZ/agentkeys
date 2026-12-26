@@ -1,12 +1,14 @@
 // Everything the main window shows and everything it can say to the program.
 // The program sets the properties and answers the callbacks.
 
-import { Notice, Again, SecretRow, RoleRow, AlsoRow, SessionRow, EventRow, GrantRow } from "types.slint";
+import {
+    Notice, Again, SecretRow, RoleRow, AlsoRow, SessionRow, EventRow, GrantRow,
+    Screen, Tab, PanelKind, ToolbarAction, OpenKind, NoticeAction,
+} from "types.slint";
 
 export global Ui {
-    // "", "problem", "new", "locked", "reset1", "reset2" or "app".
-    in-out property <string> screen;
-    in property <string> tab: "secrets";
+    in-out property <Screen> screen;
+    in property <Tab> tab;
     in property <string> until;
     in property <bool> paused;
     in property <string> problem;
@@ -23,9 +25,8 @@ export global Ui {
     callback unlock(string);
     callback reset;
 
-    callback show-tab(string);
-    // "add", "refresh", "pause" or "lock".
-    callback command(string);
+    callback show-tab(Tab);
+    callback command(ToolbarAction);
 
     in property <[Notice]> notices;
     in property <[Again]> again;
@@ -33,9 +34,10 @@ export global Ui {
     in property <int> look;
     // Questions: key, content height, visible height, width, scrolled by.
     callback looked(string, length, length, length, length);
-    // key and "once", "window", "always", "deny", "done", "add", "change",
-    // "accept", "dismiss", "new-tokens", "close-list" or "connect:<role>".
-    callback notice(string, string);
+    // The key of the notice, and what was pressed on it.
+    callback notice(string, NoticeAction);
+    // A role in the list of those to connect again.
+    callback connect-again(string);
 
     in property <[SecretRow]> secrets;
     in property <[RoleRow]> roles;
@@ -47,8 +49,8 @@ export global Ui {
     in property <string> empty-text;
     in-out property <string> search;
     callback searched;
-    // "secret", "role", or "secret-of-role" from a panel; and the name.
-    callback open(string, string);
+    // `secret-of-role` is pressed in a panel; and the name.
+    callback open(OpenKind, string);
 
     // Settings.
     in property <int> unlock-minutes;
@@ -63,8 +65,8 @@ export global Ui {
     callback set-autostart(bool);
     callback change-password(string, string, string) -> bool;
 
-    // The side panel: "", "secret", "role", "add-role", "token" or "connect".
-    in-out property <string> panel;
+    // The side panel.
+    in-out property <PanelKind> panel;
     in property <string> panel-title;
     in-out property <string> panel-error;
     in-out property <bool> panel-busy;
@@ -132,7 +134,7 @@ export global RoleForm {
     callback set-session-role(string, string, bool);
     callback project-edited;
     callback set-terminal(bool);
-    // Row, "read" or "write", and no, ask me or yes.
+    // Row, write (false = read, true = change), and no, ask me or yes.
     callback set-grant(int, bool, int);
     // 0 to 4: reader, builder, careful, trusted, nothing.
     callback set-all(int);

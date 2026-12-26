@@ -55,7 +55,7 @@ async fn one_save_adds_the_secret_and_the_waiting_calls_go_on() {
     let agent = empty(&w).await;
     let first = ask(&agent, stripe());
     let (id, _) = question(&w).await;
-    assert!(!w.broker.approvals.popups().is_empty());
+    assert_ne!(w.broker.approvals.popups().len(), 0);
 
     add(&w, id, secret("stripe", Some("shop"), &w.api.uri()), ON).unwrap();
     assert_eq!(said(&first.await.unwrap()), "granted");

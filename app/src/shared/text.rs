@@ -3,6 +3,7 @@
 use agentkeys_channel::{Grant, Level, Pending, Scope};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 /// Characters that are not seen but change what is: controls, direction
 /// marks, zero width and other invisible characters.
@@ -33,14 +34,17 @@ fn write_line(out: &mut String, line: &str) {
     for c in line.chars() {
         match c {
             '\t' => out.push_str("    "),
-            c if hidden(c) => out.push_str(&format!("[U+{:04X}]", c as u32)),
+            c if hidden(c) => {
+                // Writing to a `String` does not fail.
+                let _ = write!(out, "[U+{:04X}]", c as u32);
+            }
             c => out.push(c),
         }
     }
 }
 
 /// Text of several lines from an agent.
-pub fn block(text: &str) -> String {
+pub(crate) fn block(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
@@ -52,14 +56,14 @@ pub fn block(text: &str) -> String {
 }
 
 /// A name or another text that has one line: it cannot add lines of its own.
-pub fn line(text: &str) -> String {
+pub(crate) fn line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     write_line(&mut out, &text.replace(['\r', '\n'], " "));
     out
 }
 
 /// Who asks.
-pub fn asker(q: &Pending) -> String {
+pub(crate) fn asker(q: &Pending) -> String {
     match q.client.as_str() {
         "" => line(&q.role),
         client => line(&format!("{} ({client})", q.role)),
@@ -67,7 +71,7 @@ pub fn asker(q: &Pending) -> String {
 }
 
 /// What a role would give, one line per secret.
-pub fn gives(grants: &BTreeMap<String, Grant>) -> String {
+pub(crate) fn gives(grants: &BTreeMap<String, Grant>) -> String {
     let word = |level| match level {
         Level::Off => "no",
         Level::Ask => "ask me",
@@ -88,11 +92,11 @@ pub fn gives(grants: &BTreeMap<String, Grant>) -> String {
     }
 }
 
-pub fn minutes(seconds: u64) -> u64 {
+pub(crate) fn minutes(seconds: u64) -> u64 {
     (seconds + 30) / 60
 }
 
-pub fn scope_line(seconds: u64, scope: Option<Scope>, secret: &str) -> String {
+pub(crate) fn scope_line(seconds: u64, scope: Option<Scope>, secret: &str) -> String {
     let covers = match scope {
         Some(Scope::Read) => "reading with ",
         Some(Scope::Change) => "changing with ",
@@ -105,7 +109,7 @@ pub fn scope_line(seconds: u64, scope: Option<Scope>, secret: &str) -> String {
     )
 }
 
-pub fn countdown(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(crate) fn countdown(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let ms = (expires_at - now).num_milliseconds().max(0);
     format!("Denied in {} s if you do not answer.", (ms + 500) / 1000)
 }

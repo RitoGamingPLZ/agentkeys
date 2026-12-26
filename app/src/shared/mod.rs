@@ -1,13 +1,31 @@
 //! What both window programs do alike: how text from an agent is shown, when
 //! "allow" works, wiping memory and the system's fonts.
 
-pub mod gate;
-pub mod text;
-pub mod wipe;
+pub(crate) mod gate;
+pub(crate) mod text;
+pub(crate) mod wipe;
+
+use slint::winit_030::winit;
+
+/// Put the window in the middle of its screen.
+#[expect(clippy::cast_possible_wrap, reason = "half a screen fits in an i32")]
+pub(crate) fn center(window: &winit::window::Window) {
+    let Some(monitor) = window
+        .current_monitor()
+        .or_else(|| window.available_monitors().next())
+    else {
+        return;
+    };
+    let (screen, at, size) = (monitor.size(), monitor.position(), window.outer_size());
+    window.set_outer_position(winit::dpi::PhysicalPosition::new(
+        at.x + (screen.width.saturating_sub(size.width) / 2) as i32,
+        at.y + (screen.height.saturating_sub(size.height) / 2) as i32,
+    ));
+}
 
 /// The name of a monospace font of this system. Slint takes no generic
 /// "monospace".
-pub fn mono_family() -> &'static str {
+pub(crate) fn mono_family() -> &'static str {
     if cfg!(windows) {
         return "Consolas";
     }

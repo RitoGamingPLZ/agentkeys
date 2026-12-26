@@ -16,7 +16,7 @@ fn dark(value: &OwnedValue) -> bool {
 
 /// Tell `set` the setting now, waiting for it a moment, and on each change.
 /// Without a portal `set` is not called.
-pub fn watch(set: impl Fn(bool) + Send + 'static, now: impl FnOnce(bool)) {
+pub(crate) fn watch(set: impl Fn(bool) + Send + 'static, now: impl FnOnce(bool)) {
     let (first, wait) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = follow(&first, set);

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -108,7 +109,7 @@ pub struct Pending {
     pub kind: PendingKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PendingKind {
     /// Use a secret for one call.
@@ -151,6 +152,70 @@ pub enum PendingKind {
     Unlock { expires_at: DateTime<Utc> },
 }
 
+/// Never what a call sends or an agent wrote about its request: the summary,
+/// data, reason, address and suggested names are only said to be there.
+impl fmt::Debug for PendingKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const HIDDEN: &str = "<hidden>";
+        match self {
+            Self::Call {
+                secret,
+                summary: _,
+                data,
+                data_cut,
+                window_seconds,
+                window_scope,
+                expires_at,
+                in_terminal,
+            } => f
+                .debug_struct("Call")
+                .field("secret", secret)
+                .field("summary", &HIDDEN)
+                .field("data", &data.as_ref().map(|_| HIDDEN))
+                .field("data_cut", data_cut)
+                .field("window_seconds", window_seconds)
+                .field("window_scope", window_scope)
+                .field("expires_at", expires_at)
+                .field("in_terminal", in_terminal)
+                .finish(),
+            Self::Role {
+                wanted,
+                reason: _,
+                grants,
+                expires_at,
+            } => f
+                .debug_struct("Role")
+                .field("wanted", wanted)
+                .field("reason", &HIDDEN)
+                .field("grants", grants)
+                .field("expires_at", expires_at)
+                .finish(),
+            Self::Access {
+                service,
+                reason: _,
+                url,
+                name,
+                needs,
+                auth,
+                auth_name,
+            } => f
+                .debug_struct("Access")
+                .field("service", service)
+                .field("reason", &HIDDEN)
+                .field("url", &url.as_ref().map(|_| HIDDEN))
+                .field("name", &name.as_ref().map(|_| HIDDEN))
+                .field("needs", needs)
+                .field("auth", auth)
+                .field("auth_name", &auth_name.as_ref().map(|_| HIDDEN))
+                .finish(),
+            Self::Unlock { expires_at } => f
+                .debug_struct("Unlock")
+                .field("expires_at", expires_at)
+                .finish(),
+        }
+    }
+}
+
 /// What the core tells a window program without being asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
@@ -189,6 +254,10 @@ macro_rules! commands {
             }
 
             /// `args`: the JSON object of arguments, if any.
+            ///
+            /// # Errors
+            ///
+            /// An unknown command or wrong arguments.
             pub fn parse(name: &str, args: Option<&RawValue>) -> Result<Command, String> {
                 match name {
                     $($name => {
@@ -265,8 +334,8 @@ commands! {
 }
 
 /// Never the arguments: they can hold a password.
-impl std::fmt::Debug for Command {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
     }
 }
@@ -274,15 +343,16 @@ impl std::fmt::Debug for Command {
 impl Command {
     /// Whether `from` may send this. The question program gets only what its
     /// window needs.
+    #[must_use]
     pub fn allowed(&self, from: Program) -> bool {
         match from {
             Program::Window => true,
             Program::Ask => matches!(
                 self,
-                Command::Pending {}
-                    | Command::Answer { .. }
-                    | Command::Unlock { .. }
-                    | Command::ShowMain { .. }
+                Self::Pending {}
+                    | Self::Answer { .. }
+                    | Self::Unlock { .. }
+                    | Self::ShowMain { .. }
             ),
         }
     }
@@ -296,6 +366,11 @@ pub struct Refused {
 }
 
 /// Read one line from a window program, as the core does.
+///
+/// # Errors
+///
+/// The line is no request, names no known command, has wrong arguments or
+/// asks for what `from` may not.
 pub fn parse_request(from: Program, line: &[u8]) -> Result<(u64, Command), Refused> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -337,11 +412,21 @@ pub struct Lines<R> {
     max: usize,
 }
 
+/// Never what was read: it can hold a password.
+impl<R> fmt::Debug for Lines<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lines")
+            .field("seen", &self.seen)
+            .field("max", &self.max)
+            .finish_non_exhaustive()
+    }
+}
+
 const CHUNK: usize = 4096;
 
 impl<R: Read> Lines<R> {
     pub fn new(inner: R, max: usize) -> Self {
-        Lines {
+        Self {
             inner,
             held: Zeroizing::new(Vec::new()),
             seen: 0,
@@ -350,6 +435,10 @@ impl<R: Read> Lines<R> {
     }
 
     /// The next line without its newline. `None`: the other side ended.
+    ///
+    /// # Errors
+    ///
+    /// The line is too long or half, or reading failed.
     pub fn next_line(&mut self) -> Result<Option<Zeroizing<Vec<u8>>>, LineError> {
         loop {
             if let Some(at) = self.held[self.seen..].iter().position(|&b| b == b'\n') {
@@ -404,6 +493,10 @@ impl Write for Count {
 
 /// `message` as one line, in a buffer of exactly its size that is wiped when
 /// dropped.
+///
+/// # Errors
+///
+/// `message` cannot be written as JSON, or is longer than `max`.
 pub fn line(message: &impl Serialize, max: usize) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut count = Count(0);
     serde_json::to_writer(&mut count, message)?;
@@ -427,19 +520,31 @@ pub struct Reply {
 }
 
 impl Reply {
-    pub fn new(id: u64, result: Result<Value, String>) -> Reply {
+    #[must_use]
+    pub fn new(id: u64, result: Result<Value, String>) -> Self {
         match result {
-            Ok(value) => Reply {
+            Ok(value) => Self {
                 id,
                 ok: Some(value),
                 err: None,
             },
-            Err(why) => Reply {
+            Err(why) => Self {
                 id,
                 ok: None,
                 err: Some(why),
             },
         }
+    }
+}
+
+/// Never the value: it can hold a new role token.
+impl fmt::Debug for Reply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reply")
+            .field("id", &self.id)
+            .field("ok", &self.ok.as_ref().map(|_| "<hidden>"))
+            .field("err", &self.err)
+            .finish()
     }
 }
 
@@ -454,6 +559,19 @@ pub struct Client {
     events: Mutex<Option<mpsc::Receiver<Event>>>,
 }
 
+/// How many calls wait, never what they are.
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("Client");
+        out.field("next", &self.next.load(Ordering::Relaxed));
+        match self.waiting.try_lock() {
+            Ok(waiting) => out.field("pending", &waiting.as_ref().map(HashMap::len)),
+            Err(_) => out.field("pending", &"<busy>"),
+        };
+        out.finish_non_exhaustive()
+    }
+}
+
 const NOT_STARTED_BY_CORE: &str =
     "This program shows the windows of agentkeys and is started by it. Start agentkeys instead.";
 
@@ -461,21 +579,33 @@ impl Client {
     /// The channel to the core on stdin and stdout. The process exits when
     /// the core ends it. `Err`: the core did not start this program; say so
     /// and exit.
-    pub fn connect() -> Result<Arc<Client>, &'static str> {
+    ///
+    /// # Errors
+    ///
+    /// What to tell the person.
+    pub fn connect() -> Result<Arc<Self>, &'static str> {
         if io::stdin().is_terminal() {
             return Err(NOT_STARTED_BY_CORE);
         }
         // Past the standard library's buffers, which are never wiped.
         let (input, output) = std_streams().map_err(|_| NOT_STARTED_BY_CORE)?;
-        Client::over(input, output, || std::process::exit(0))
+        Self::over(input, output, || std::process::exit(0))
     }
 
     /// The same over any pair of streams. `ended` runs when `input` ends.
+    ///
+    /// # Errors
+    ///
+    /// The other side did not greet as the core does.
+    ///
+    /// # Panics
+    ///
+    /// The reading thread, if another panicked while it held a lock.
     pub fn over(
         input: impl Read + Send + 'static,
         output: impl Write + Send + 'static,
         ended: impl FnOnce() + Send + 'static,
-    ) -> Result<Arc<Client>, &'static str> {
+    ) -> Result<Arc<Self>, &'static str> {
         let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
         let (events, received) = mpsc::channel();
         let (hello, greeted) = mpsc::channel();
@@ -488,14 +618,14 @@ impl Client {
             let _ = hello.send(greeting);
             if greeting {
                 read_core(&mut lines, &replies, &events);
-                replies.lock().unwrap().take();
+                replies.lock().expect("channel lock poisoned").take();
                 ended();
             }
         });
         if greeted.recv_timeout(HELLO_WAIT) != Ok(true) {
             return Err(NOT_STARTED_BY_CORE);
         }
-        Ok(Arc::new(Client {
+        Ok(Arc::new(Self {
             out: Mutex::new(Box::new(output)),
             waiting,
             next: AtomicU64::new(1),
@@ -505,12 +635,25 @@ impl Client {
 
     /// Run `on_event` for each event, also those that came before, on a
     /// thread of its own, so it may call the core. Only the first call counts.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the channel.
     pub fn listen(&self, mut on_event: impl FnMut(Event) + Send + 'static) {
-        if let Some(events) = self.events.lock().unwrap().take() {
+        if let Some(events) = self.events.lock().expect("channel lock poisoned").take() {
             std::thread::spawn(move || events.into_iter().for_each(&mut on_event));
         }
     }
 
+    /// Send `command` and wait for the answer.
+    ///
+    /// # Errors
+    ///
+    /// What the core refused, or that it is not answering.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the channel.
     pub fn call(&self, command: &Command) -> Result<Value, String> {
         self.send(command.name(), &ArgsOf(command))
     }
@@ -529,34 +672,58 @@ impl Client {
         let (tell, told) = mpsc::channel();
         self.waiting
             .lock()
-            .unwrap()
+            .expect("channel lock poisoned")
             .as_mut()
             .ok_or_else(gone)?
             .insert(id, tell);
-        {
-            let mut out = self.out.lock().unwrap();
-            out.write_all(&data)
-                .and_then(|()| out.flush())
-                .map_err(|_| gone())?;
+        let sent = {
+            let mut out = self.out.lock().expect("channel lock poisoned");
+            out.write_all(&data).and_then(|()| out.flush())
+        };
+        if sent.is_err() {
+            // No answer will come for it.
+            if let Some(waiting) = self.waiting.lock().expect("channel lock poisoned").as_mut() {
+                waiting.remove(&id);
+            }
+            return Err(gone());
         }
         told.recv().map_err(|_| gone())?
     }
 
+    /// The open questions.
+    ///
+    /// # Errors
+    ///
+    /// What the core refused, or that it is not answering.
     pub fn pending(&self) -> Result<Vec<Pending>, String> {
         let value = self.call(&Command::Pending {})?;
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
 
     /// `false`: the question was no longer open, so nothing was approved.
+    ///
+    /// # Errors
+    ///
+    /// What the core refused, or that it is not answering.
     pub fn answer(&self, id: u64, answer: Answer) -> Result<bool, String> {
         let value = self.call(&Command::Answer { id, answer })?;
         Ok(value.as_bool().unwrap_or(false))
     }
 
+    /// Unlock agentkeys.
+    ///
+    /// # Errors
+    ///
+    /// What the core refused, or that it is not answering.
     pub fn unlock(&self, password: Hidden) -> Result<(), String> {
         self.call(&Command::Unlock { password }).map(drop)
     }
 
+    /// Ask for the main window, for an access request with its form open.
+    ///
+    /// # Errors
+    ///
+    /// What the core refused, or that it is not answering.
     pub fn show_main(&self, question: Option<u64>) -> Result<(), String> {
         self.call(&Command::ShowMain { question }).map(drop)
     }
@@ -576,7 +743,7 @@ fn read_core(lines: &mut Lines<impl Read>, replies: &Waiting, events: &mpsc::Sen
         if let Ok(answer) = serde_json::from_slice::<Answered>(&line) {
             let tell = replies
                 .lock()
-                .unwrap()
+                .expect("channel lock poisoned")
                 .as_mut()
                 .and_then(|w| w.remove(&answer.id));
             if let Some(tell) = tell {
@@ -807,6 +974,91 @@ mod tests {
         core.join().unwrap();
         end.recv_timeout(HELLO_WAIT).unwrap();
         assert!(client.pending().is_err());
+    }
+
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_call_that_cannot_be_sent_does_not_wait() {
+        let (from_core, mut to_window) = io::pipe().unwrap();
+        to_window.write_all(b"{\"event\":\"hello\"}\n").unwrap();
+        let client = Client::over(from_core, Broken, || {}).unwrap();
+        assert!(client.show_main(None).is_err());
+        assert!(client.waiting.lock().unwrap().as_ref().unwrap().is_empty());
+        let text = format!("{client:?}");
+        assert!(text.contains("pending: Some(0)"), "{text}");
+        let held = client.waiting.lock().unwrap();
+        assert!(format!("{client:?}").contains("<busy>"));
+        drop(held);
+    }
+
+    #[test]
+    fn debug_output_shows_no_token_password_or_payload() {
+        let reply = Reply::new(1, Ok("s3cret-token".into()));
+        let text = format!("{reply:?}");
+        assert!(!text.contains("s3cret"), "{text}");
+
+        let call = PendingKind::Call {
+            secret: "github".into(),
+            summary: "s3cret-summary".into(),
+            data: Some("s3cret-data".into()),
+            data_cut: false,
+            window_seconds: None,
+            window_scope: None,
+            expires_at: Utc::now(),
+            in_terminal: false,
+        };
+        let role = PendingKind::Role {
+            wanted: "shop/deployer".into(),
+            reason: "s3cret-reason".into(),
+            grants: BTreeMap::new(),
+            expires_at: Utc::now(),
+        };
+        let access = PendingKind::Access {
+            service: "neon".into(),
+            reason: "s3cret-reason".into(),
+            url: Some("s3cret-url".into()),
+            name: Some("s3cret-name".into()),
+            needs: Scope::Change,
+            auth: Some(Auth::Header),
+            auth_name: Some("s3cret-header".into()),
+        };
+        let shown = format!("{role:?}");
+        assert!(shown.contains("shop/deployer"), "{shown}");
+        let shown = format!("{access:?}");
+        assert!(
+            shown.contains("Change") && shown.contains("Header"),
+            "{shown}"
+        );
+        for kind in [call, role, access] {
+            let pending = Pending {
+                id: 1,
+                role: "a/b".into(),
+                client: String::new(),
+                session: Some(1),
+                asked_at: Utc::now(),
+                kind: kind.clone(),
+            };
+            for text in [format!("{kind:?}"), format!("{pending:?}")] {
+                assert!(!text.contains("s3cret"), "{text}");
+                assert!(text.contains("<hidden>"), "{text}");
+            }
+        }
+
+        let mut lines = Lines::new(&b"one\ns3cret-password\n"[..], 64);
+        lines.next_line().unwrap();
+        // Neither as text nor as the bytes' numbers.
+        assert_eq!(format!("{lines:?}"), "Lines { seen: 0, max: 64, .. }");
     }
 
     #[test]

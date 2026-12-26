@@ -1,5 +1,15 @@
 use crate::common::*;
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
+
 #[tokio::test]
 async fn a_refused_change_leaves_everything_as_it_was() {
     let w = world().await;
@@ -61,10 +71,7 @@ fn forge(w: &World, from: &str, to: &str) {
     assert!(saved.contains(from), "{from}: {saved}");
     let forged = saved.replace(from, to);
     std::fs::write(&file, &forged).unwrap();
-    let hash: String = Sha256::digest(forged.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash = sha256_hex(forged.as_bytes());
     let scope = Scope::of(w.dir.path(), None).unwrap();
     stamp::record(w.kc.as_ref(), "stamp/agentkeys", &hash, &scope).unwrap();
 }
@@ -267,13 +274,7 @@ async fn a_taken_port_is_remembered_until_dismissed() {
 async fn a_token_forged_before_a_reset_opens_nothing() {
     let mut w = world().await;
     let token = builder(&w);
-    let hash = |t: &str| {
-        let digest = Sha256::digest(t.as_bytes());
-        digest
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
+    let hash = |t: &str| sha256_hex(t.as_bytes());
     forge(&w, &hash(&token), &hash("ak_forged"));
     restart(&mut w).await;
     assert!(w.broker.authenticate("ak_forged").is_some());

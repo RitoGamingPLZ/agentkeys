@@ -1,20 +1,20 @@
 //! The tray icon and its menu, without a web view or GTK: the system's own
-//! tray on Windows and macOS, the StatusNotifierItem D-Bus service on Linux.
+//! tray on Windows and macOS, the `StatusNotifierItem` D-Bus service on Linux.
 
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 
 /// What the tray shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct State {
-    pub paused: bool,
+pub(crate) struct State {
+    pub(crate) paused: bool,
     /// "Lock now" does something.
-    pub lockable: bool,
-    pub tip: String,
+    pub(crate) lockable: bool,
+    pub(crate) tip: String,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum Action {
+pub(crate) enum Action {
     Open,
     Lock,
     Pause,
@@ -40,7 +40,7 @@ fn icon() -> (u32, u32, Vec<u8>) {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::*;
+    use super::{Action, Handle, LOCK, OPEN, PAUSE, QUIT, State, icon, watch};
     use ksni::TrayMethods;
     use ksni::menu::{CheckmarkItem, StandardItem};
     use std::sync::Arc;
@@ -52,11 +52,11 @@ mod linux {
     }
 
     impl Tray {
-        fn item(label: &str, enabled: bool, action: Action) -> ksni::MenuItem<Tray> {
+        fn item(label: &str, enabled: bool, action: Action) -> ksni::MenuItem<Self> {
             StandardItem {
                 label: label.into(),
                 enabled,
-                activate: Box::new(move |t: &mut Tray| (t.act)(action)),
+                activate: Box::new(move |t: &mut Self| (t.act)(action)),
                 ..Default::default()
             }
             .into()
@@ -89,24 +89,24 @@ mod linux {
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             vec![
-                Tray::item(OPEN, true, Action::Open),
-                Tray::item(LOCK, self.state.lockable, Action::Lock),
+                Self::item(OPEN, true, Action::Open),
+                Self::item(LOCK, self.state.lockable, Action::Lock),
                 CheckmarkItem {
                     label: PAUSE.into(),
                     checked: self.state.paused,
-                    activate: Box::new(|t: &mut Tray| (t.act)(Action::Pause)),
+                    activate: Box::new(|t: &mut Self| (t.act)(Action::Pause)),
                     ..Default::default()
                 }
                 .into(),
                 ksni::MenuItem::Separator,
-                Tray::item(QUIT, true, Action::Quit),
+                Self::item(QUIT, true, Action::Quit),
             ]
         }
     }
 
     /// With no tray on this desktop the app still works: starting it again
     /// opens the window.
-    pub fn run(
+    pub(crate) fn run(
         runtime: &Handle,
         mut state: watch::Receiver<State>,
         act: impl Fn(Action) + Send + Sync + 'static,
@@ -121,8 +121,8 @@ mod linux {
             state: state.borrow_and_update().clone(),
             act: Arc::new(act),
             icon: ksni::Icon {
-                width: width as i32,
-                height: height as i32,
+                width: i32::try_from(width).expect("the icon is small"),
+                height: i32::try_from(height).expect("the icon is small"),
                 data,
             },
         };
@@ -143,25 +143,28 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::run;
+pub(crate) use linux::run;
 
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
-    use super::*;
+    use super::{Action, LOCK, OPEN, PAUSE, QUIT, State, icon};
     use std::sync::Arc;
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
 
-    pub struct Tray {
+    pub(crate) struct Tray {
         icon: TrayIcon,
         pause: CheckMenuItem,
         lock: MenuItem,
     }
 
     impl Tray {
-        pub fn new(state: &State, act: impl Fn(Action) + Clone + Send + Sync + 'static) -> Tray {
+        pub(crate) fn new(
+            state: &State,
+            act: impl Fn(Action) + Clone + Send + Sync + 'static,
+        ) -> Self {
             let open = MenuItem::with_id("open", OPEN, true, None);
             let lock = MenuItem::with_id("lock", LOCK, state.lockable, None);
             let pause = CheckMenuItem::with_id("pause", PAUSE, true, state.paused, None);
@@ -175,8 +178,9 @@ mod native {
                     "open" => Action::Open,
                     "lock" => Action::Lock,
                     "pause" => Action::Pause,
-                    _ => Action::Quit,
-                })
+                    "quit" => Action::Quit,
+                    _ => return,
+                });
             })));
             TrayIconEvent::set_event_handler(Some(move |e| {
                 if let TrayIconEvent::Click {
@@ -196,10 +200,10 @@ mod native {
                 .with_menu_on_left_click(false)
                 .build()
                 .expect("the tray icon can be made");
-            Tray { icon, pause, lock }
+            Self { icon, pause, lock }
         }
 
-        pub fn show(&self, state: &State) {
+        pub(crate) fn show(&self, state: &State) {
             self.pause.set_checked(state.paused);
             self.lock.set_enabled(state.lockable);
             let _ = self.icon.set_tooltip(Some(&state.tip));
@@ -209,7 +213,7 @@ mod native {
 
 /// The Win32 message loop of the main thread.
 #[cfg(windows)]
-pub fn run(
+pub(crate) fn run(
     runtime: &Handle,
     mut state: watch::Receiver<State>,
     act: impl Fn(Action) + Clone + Send + Sync + 'static,
@@ -238,9 +242,9 @@ pub fn run(
     // SAFETY: a zeroed MSG is valid; the loop owns it.
     unsafe {
         let mut message: MSG = std::mem::zeroed();
-        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+        while GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&raw const message);
+            DispatchMessageW(&raw const message);
             // After any message: an open menu drops the one sent above.
             if state.has_changed().unwrap_or(false) {
                 tray.show(&state.borrow_and_update());
@@ -251,7 +255,7 @@ pub fn run(
 
 /// The application's run loop on the main thread, without a dock icon.
 #[cfg(target_os = "macos")]
-pub fn run(
+pub(crate) fn run(
     runtime: &Handle,
     mut state: watch::Receiver<State>,
     act: impl Fn(Action) + Clone + Send + Sync + 'static,
@@ -278,7 +282,7 @@ pub fn run(
                     if let Some(tray) = tray {
                         tray.show(&now);
                     }
-                })
+                });
             });
         }
     });

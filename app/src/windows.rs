@@ -42,7 +42,7 @@ fn file_name(program: Program) -> &'static str {
     }
 }
 
-pub enum Message {
+pub(crate) enum Message {
     Open(Window, bool, Option<u64>),
     Close(Window),
     Changed,
@@ -51,27 +51,27 @@ pub enum Message {
 }
 
 /// How the rest of the core tells the windows.
-pub struct Ui(Sender<Message>);
+pub(crate) struct Ui(Sender<Message>);
 
 impl Ui {
-    pub fn new() -> (Ui, (Sender<Message>, Receiver<Message>)) {
+    pub(crate) fn new() -> (Self, (Sender<Message>, Receiver<Message>)) {
         let (send, receive) = channel();
-        (Ui(send.clone()), (send, receive))
+        (Self(send.clone()), (send, receive))
     }
 
-    pub fn open(&self, window: Window, focus: bool) {
+    pub(crate) fn open(&self, window: Window, focus: bool) {
         let _ = self.0.send(Message::Open(window, focus, None));
     }
 
-    pub fn open_main(&self, focus: bool, question: Option<u64>) {
+    pub(crate) fn open_main(&self, focus: bool, question: Option<u64>) {
         let _ = self.0.send(Message::Open(Window::Main, focus, question));
     }
 
-    pub fn close(&self, window: Window) {
+    pub(crate) fn close(&self, window: Window) {
         let _ = self.0.send(Message::Close(window));
     }
 
-    pub fn changed(&self) {
+    pub(crate) fn changed(&self) {
         let _ = self.0.send(Message::Changed);
     }
 }
@@ -129,7 +129,7 @@ struct Slot {
 
 /// Own the window programs on a thread that lasts as long as the core: on
 /// Linux a child is killed when the thread that started it ends.
-pub fn supervise(core: Arc<Core>, (send, messages): (Sender<Message>, Receiver<Message>)) {
+pub(crate) fn supervise(core: Arc<Core>, (send, messages): (Sender<Message>, Receiver<Message>)) {
     std::thread::spawn(move || {
         let mut slots: [Slot; 2] = Default::default();
         let mut starts = 0;
@@ -295,7 +295,7 @@ fn reply(out: &Sender<Out>, id: u64, result: Result<serde_json::Value, String>) 
 /// away when none does. A question the agent's terminal is asking does not
 /// want it until the terminal turns out unable to answer. With no change it
 /// sleeps.
-pub async fn follow_questions(core: Arc<Core>, broker: Arc<Broker>) {
+pub(crate) async fn follow_questions(core: Arc<Core>, broker: Arc<Broker>) {
     let mut changed = broker.approvals.subscribe();
     // What the window was last shown for.
     let mut shown: Vec<(u64, u32)> = Vec::new();

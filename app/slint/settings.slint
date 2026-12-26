@@ -1,7 +1,8 @@
-import { CheckBox, Switch } from "std-widgets.slint";
+import { CheckBox } from "std-widgets.slint";
 import { Look, Icons, Button, Words, Small } from "theme.slint";
-import { Card, Labelled, Field, Page, Choice } from "widgets.slint";
+import { Card, Labelled, Field, Page, Choice, Left } from "widgets.slint";
 import { Ui } from "state.slint";
+import { PanelKind, ToolbarAction } from "types.slint";
 
 component Section inherits Card {
     in property <string> title;
@@ -15,12 +16,8 @@ component Section inherits Card {
     }
 }
 
-component Left inherits HorizontalLayout {
-    alignment: start;
-}
-
 export component Settings inherits Page {
-    in property <bool> blocked: Ui.panel != "";
+    in property <bool> blocked: Ui.panel != PanelKind.none;
     most-width: 680px;
     Section {
         title: "Lock";
@@ -37,7 +34,7 @@ export component Settings inherits Page {
         Small { text: "Counted from when you unlock. Closing and starting agentkeys again locks it."; }
         if Ui.until != "": Small { text: Ui.until + "."; }
         Left {
-            Button { text: "Lock now"; icon: Icons.lock; blocked: root.blocked; clicked => { Ui.command("lock"); } }
+            Button { text: "Lock now"; icon: Icons.lock; blocked: root.blocked; clicked => { Ui.command(ToolbarAction.lock); } }
         }
     }
     Section {
@@ -65,7 +62,11 @@ export component Settings inherits Page {
                 text: "Type the new password again";
                 again := Field { input-type: password; accessible-label: "Type the new password again"; enabled: !root.blocked; accepted => { send(); } }
             }
-            if Ui.password-message != "": Words { text: Ui.password-message; color: Ui.password-bad ? Look.bad : Look.good; }
+            if Ui.password-message != "": Words {
+                text: Ui.password-message;
+                color: Ui.password-bad ? Look.bad : Look.good;
+                accessible-live-region: Ui.password-bad ? AccessibleLiveness.assertive : AccessibleLiveness.polite;
+            }
             Left { Button { text: "Change password"; enabled: !Ui.password-busy; blocked: root.blocked; clicked => { send(); } } }
         }
     }
