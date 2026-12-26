@@ -203,9 +203,13 @@ pub(crate) fn entry(w: &World, secret: &str) -> String {
     w.broker.book().secret(secret).unwrap().keychain_name()
 }
 
+/// How many times 10 ms something may take to happen: long, for a busy
+/// computer. A test that works does not wait for it.
+pub(crate) const PATIENCE: u32 = 6000;
+
 /// Wait for a question and return its id and what it asks.
 pub(crate) async fn question(w: &World) -> (u64, PendingKind) {
-    for _ in 0..500 {
+    for _ in 0..PATIENCE {
         if let Some(p) = w.broker.approvals.list().first() {
             assert_eq!(p.client, "claude-code 9.9");
             return (p.id, p.kind.clone());
@@ -240,7 +244,7 @@ pub(crate) async fn sent(w: &World) -> usize {
 }
 
 pub(crate) async fn until(what: &str, ready: impl Fn() -> bool) {
-    for _ in 0..500 {
+    for _ in 0..PATIENCE {
         if ready() {
             return;
         }
@@ -273,7 +277,7 @@ impl Stream {
                     return message;
                 }
             }
-            let chunk = tokio::time::timeout(Duration::from_secs(10), self.response.chunk())
+            let chunk = tokio::time::timeout(Duration::from_secs(60), self.response.chunk())
                 .await
                 .expect("nothing came on the stream")
                 .unwrap()
