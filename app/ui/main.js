@@ -870,40 +870,73 @@ function connectPanel(id, token, warning) {
   const url = state.url;
   const auth = `Bearer ${token}`;
   const json = (o) => JSON.stringify(o, null, 2);
+  const headers = { Authorization: auth };
+  // For the two agents whose config can read the token from an .env file.
+  const variable = `AGENTKEYS_TOKEN=${token}`;
+  const inProject = true, ownFile = false;
+  // Name, where the text goes, the text, whether to say "gitignore" and the
+  // .env file that takes the token, for the configs that do not hold it.
   const ways = [
     ["Claude Code (also inside T3 Code)", "Run this in the project folder:",
-      `claude mcp add --transport http agentkeys ${url} --header "Authorization: ${auth}"`],
+      `claude mcp add --transport http agentkeys ${url} --header "Authorization: ${auth}"`, ownFile],
     ["Codex (also inside T3 Code)", "Put this in .codex/config.toml in the project folder. Codex must trust the project.",
-      `[mcp_servers.agentkeys]\nurl = "${url}"\nhttp_headers = { Authorization = "${auth}" }\ntool_timeout_sec = 150`],
+      `[mcp_servers.agentkeys]\nurl = "${url}"\nhttp_headers = { Authorization = "${auth}" }\ntool_timeout_sec = 150`, inProject],
+    ["VS Code (Copilot)", "Save as ~/.copilot/mcp-config.json. This file of yours keeps the token, so all your projects act as this role.",
+      json({ mcpServers: { agentkeys: { type: "http", url, headers, tools: ["*"] } } }), ownFile],
+    ["Zed", "Run \"zed: open settings file\" and merge this in. Your settings keep the token, so all your projects act as this role.",
+      json({ context_servers: { agentkeys: { url, headers } } }), ownFile],
+    ["Continue", "Save as .continue/mcpServers/agentkeys.yaml in the project folder:",
+      ["name: agentkeys", "version: 0.0.1", "schema: v1", "mcpServers:", "  - name: agentkeys", "    type: streamable-http",
+        `    url: ${url}`, "    requestOptions:", "      headers:", "        Authorization: \"Bearer ${{ secrets.AGENTKEYS_TOKEN }}\""].join("\n"),
+      ownFile, ".continue/.env"],
+    ["Roo Code", "Save as .roo/mcp.json in the project folder:",
+      json({ mcpServers: { agentkeys: { type: "streamable-http", url, headers } } }), inProject],
+    ["Gemini CLI", "Save as .gemini/settings.json in the project folder:",
+      json({ mcpServers: { agentkeys: { httpUrl: url, headers: { Authorization: "Bearer ${AGENTKEYS_TOKEN}" } } } }),
+      ownFile, ".gemini/.env"],
     ["OpenCode", "Put this in opencode.json in the project folder:",
-      json({ mcp: { agentkeys: { type: "remote", url, oauth: false, headers: { Authorization: auth }, timeout: 150000 } } })],
+      json({ mcp: { agentkeys: { type: "remote", url, oauth: false, headers, timeout: 150000 } } }), inProject],
     ["Antigravity", "Put this in .agents/mcp_config.json in the project folder:",
-      json({ mcpServers: { agentkeys: { serverUrl: url, headers: { Authorization: auth } } } })],
-    ["Kimi", "Run this. Kimi then uses this role in every project:",
-      `kimi mcp add --transport http --header "Authorization:${auth}" agentkeys ${url}`],
+      json({ mcpServers: { agentkeys: { serverUrl: url, headers } } }), inProject],
+    ["Kimi Code", "Put this in .kimi-code/mcp.json in the project folder:",
+      json({ mcpServers: { agentkeys: { url, headers } } }), inProject],
     ["Another agent", "Most agents take this MCP setting:",
-      json({ mcpServers: { agentkeys: { type: "http", url, headers: { Authorization: auth } } } })],
+      json({ mcpServers: { agentkeys: { type: "http", url, headers } } }), inProject],
   ];
-  const text = h("pre", { tabIndex: 0, className: "code" });
+  const block = () => h("pre", { tabIndex: 0, className: "code" });
+  const copyButton = (source, props) => {
+    const button = h("button", { type: "button", ...props, onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(source.textContent);
+        button.textContent = "Copied";
+      } catch {
+        getSelection().selectAllChildren(source);
+        button.textContent = "Selected: press Ctrl+C";
+      }
+    } });
+    return button;
+  };
+  const text = block();
+  const line = block();
   const how = h("p");
+  const where = h("p");
   const git = h("p", { className: "dim" }, "Add this file to .gitignore: it contains the role's token.");
   const pick = select(ways.map(([label], i) => [String(i), label]), "0");
-  const copy = h("button", { type: "button", className: "primary", onclick: async () => {
-    try {
-      await navigator.clipboard.writeText(text.textContent);
-      copy.textContent = "Copied";
-    } catch {
-      getSelection().selectAllChildren(text);
-      copy.textContent = "Selected: press Ctrl+C";
-    }
-  } }, "Copy");
+  const copy = copyButton(text, { className: "primary" });
+  const copyLine = copyButton(line, {});
+  const env = h("div", {}, where, line, h("div", { className: "row" }, copyLine));
   const show = () => {
-    const [label, hint, code] = ways[pick.value];
+    const [label, hint, code, inFile, envFile] = ways[pick.value];
     how.textContent = hint;
     text.textContent = code;
-    git.hidden = !/config|json/.test(hint);
+    git.hidden = !inFile;
+    env.hidden = !envFile;
+    where.textContent = envFile ? `Then put the token in ${envFile} and keep that file out of git:` : "";
+    line.textContent = envFile ? variable : "";
     copy.textContent = "Copy";
+    copyLine.textContent = "Copy token line";
     text.setAttribute("aria-label", `Instructions for ${label}`);
+    line.setAttribute("aria-label", `Token line for ${label}`);
   };
   pick.addEventListener("change", show);
   show();
@@ -913,7 +946,7 @@ function connectPanel(id, token, warning) {
         h("p", {}, "Copy this now. The token is shown only once."))),
       warning && h("p", { className: "bad", role: "alert" }, warning),
       h("label", {}, "Agent", pick),
-      how, text, h("div", { className: "row" }, copy), git,
+      how, text, h("div", { className: "row" }, copy), git, env,
     ],
     footer: [h("div", { className: "row" }, h("button", { type: "button", onclick: closePanel }, "Done"))],
   });

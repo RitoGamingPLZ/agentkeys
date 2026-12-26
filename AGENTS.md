@@ -4,7 +4,7 @@ Guide for AI coding agents working in `RitoGamingPLZ/agentkeys`.
 
 ## What this repo is
 
-`agentkeys` is a local-first, role-based secret manager and HTTP MCP broker for AI coding agents (Claude Code, Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, Kimi). Agents call scoped API tools over loopback HTTP (`http://127.0.0.1:47321/mcp`) using a per-role bearer token; real credentials stay encrypted in the OS credential store and never enter the agent's context window.
+`agentkeys` is a local-first, role-based secret manager and HTTP MCP broker for AI coding agents (Claude Code, Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, Kimi, VS Code, Zed, Continue, Roo Code, Gemini CLI). Agents call scoped API tools over loopback HTTP (`http://127.0.0.1:47321/mcp`) using a per-role bearer token; real credentials stay encrypted in the OS credential store and never enter the agent's context window.
 
 ## Repository layout and licence boundary
 

@@ -1,6 +1,6 @@
 # agentkeys
 
-**Stop pasting API keys into AI agent chats.** `agentkeys` is a local-first, role-based secret manager and HTTP MCP broker for AI coding agents (Claude Code, Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, Kimi).
+**Stop pasting API keys into AI agent chats.** `agentkeys` is a local-first, role-based secret manager and HTTP MCP broker for AI coding agents (Claude Code, Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, Kimi, VS Code, Zed, Continue, Roo Code, Gemini CLI).
 
 Enter each key once in your encrypted OS credential store, assign scoped read/write permissions per role (`off`, `ask`, `allow`), and connect your agents over loopback HTTP (`http://127.0.0.1:47321/mcp`). Agents never see a credential value: `agentkeys` checks allow-lists, asks for approval when needed, injects the key server-side, and scrubs echoed keys from responses.
 
@@ -93,6 +93,11 @@ Create a role in the desktop app or with `agentkeys-cli role add shop/builder`, 
 - Windsurf
 - Cline
 - Kimi
+- VS Code (GitHub Copilot)
+- Zed
+- Continue
+- Roo Code
+- Gemini CLI
 - Generic HTTP MCP clients
 
 Or install the Claude Code plugin to teach your agent to stop asking for raw API keys:

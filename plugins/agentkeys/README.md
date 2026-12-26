@@ -15,4 +15,4 @@ Install the `agentkeys` desktop app or `agentkeys-cli` separately and connect yo
 claude mcp add --transport http agentkeys http://127.0.0.1:47321/mcp --header "Authorization: Bearer <ROLE_TOKEN>"
 ```
 
-See [docs/agent-setup.md](../../docs/agent-setup.md) for Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, and Kimi.
+See [docs/agent-setup.md](../../docs/agent-setup.md) for Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, Kimi, VS Code (Copilot), Zed, Continue, Roo Code, and Gemini CLI.

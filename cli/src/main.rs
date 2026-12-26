@@ -783,6 +783,9 @@ fn print_connect(client: ClientKind, url: &str, token: &str, one_time: bool) {
     }
     println!("\n[{}]\n{}", snippet.label, snippet.hint);
     println!("\n{}\n", snippet.code);
+    if let Some((file, line)) = &snippet.env {
+        println!("Put the token in {file} and keep that file out of git:\n\n{line}\n");
+    }
     if snippet.gitignore_warning {
         println!("Add this file to .gitignore: it contains the role token.");
     }
