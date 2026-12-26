@@ -4,9 +4,9 @@
 //! role has an MCP service of its own, so a session opened with one role's
 //! token cannot be continued with another's.
 
-use crate::approvals::{AskPerson, CALLER, Caller, Note, Windowed, Windows, shown_data};
-use crate::book::MAX_ANSWER_BYTES;
-use crate::broker::{Broker, RolePresets};
+use crate::approvals::{AskPerson, CALLER, Caller, Note, Source, Windowed, Windows, shown_data};
+use crate::book::{Book, Level, MAX_ANSWER_BYTES, Role, role_id};
+use crate::broker::{Broker, RolePresets, Session};
 use crate::vault::VaultState;
 use axum::Router;
 use axum::body::{Body, HttpBody};
@@ -32,7 +32,7 @@ use rmcp::transport::streamable_http_server::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -51,8 +51,8 @@ const REFUSED_WAIT: Duration = Duration::from_millis(500);
 /// The most sessions of one role. Opening one more ends the one idle longest.
 const MAX_SESSIONS: usize = 20;
 
-/// Agents get HTTP calls only: `list_presets`, `proxy_http` and
-/// `request_access`. In particular not `get_secret_for_env`, which would put
+/// Agents get HTTP calls only: `list_presets`, `proxy_http`,
+/// `request_access` and `request_role`. In particular not `get_secret_for_env`, which would put
 /// a secret's value into the conversation.
 type Mcp = StreamableHttpService<WardenServer, LocalSessionManager>;
 
@@ -235,6 +235,8 @@ async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
         && let Some(id) = session(response.headers())
     {
         service.opened(&id).await;
+        // It has said who it is now: there is one more session to list.
+        gate.broker.notify();
     }
     response
 }
@@ -340,41 +342,38 @@ impl Gate {
 /// The server of one agent session. Each has its own executor, so "allow
 /// for 15 minutes" covers the session that asked and no other.
 fn session(broker: &Arc<Broker>, role: &str, token_hash: &str) -> Result<WardenServer> {
+    let session = broker.new_session(role, token_hash);
     let audit = Arc::new(SessionAudit {
         log: Box::new(broker.open_audit()?),
         broker: broker.clone(),
+        session: session.clone(),
     });
-    // Who asked, in every record of this session.
-    audit.set_session(role);
-    let client: Arc<OnceLock<String>> = Arc::default();
     let ask = AskPerson {
         broker: broker.clone(),
-        role: role.to_string(),
-        token_hash: token_hash.to_string(),
-        client: client.clone(),
+        session: session.clone(),
         windows: Windows::default(),
     };
     let keychain = SessionKeychain {
         store: broker.keychain(),
         broker: broker.clone(),
-        role: role.to_string(),
-        token_hash: token_hash.to_string(),
+        session: session.clone(),
     };
-    let executor = ActionExecutor::new(Arc::new(keychain), Arc::new(ask), None, audit)
+    let executor = ActionExecutor::new(Arc::new(keychain), Arc::new(ask), None, audit.clone())
         .with_state_dir(broker.dir().to_path_buf());
     let presets = RolePresets {
         broker: broker.clone(),
-        role: role.to_string(),
+        session: session.clone(),
     };
-    let server = WardenServer::new(Arc::new(presets), Arc::new(executor)).with_client_label(client);
-    let mut tools = access_tool(broker.clone(), role.to_string());
+    let server = WardenServer::new(Arc::new(presets), Arc::new(executor))
+        .with_client_label(session.client.clone());
+    let mut tools = access_tool(broker.clone(), session.clone());
+    tools.add_route(role_route(broker.clone(), session.clone(), audit));
     if let Some(tool) = server
         .served_tools()
         .into_iter()
         .find(|t| t.name == "proxy_http")
     {
-        let (role, hash) = (role.to_string(), token_hash.to_string());
-        tools.add_route(proxy_route(tool, broker.clone(), role, hash));
+        tools.add_route(proxy_route(tool, broker.clone(), session));
     }
     Ok(server.with_only_tools(&["list_presets"], tools))
 }
@@ -385,16 +384,13 @@ fn session(broker: &Arc<Broker>, role: &str, token_hash: &str) -> Result<WardenS
 struct SessionKeychain {
     store: Arc<dyn KeychainStore>,
     broker: Arc<Broker>,
-    role: String,
-    token_hash: String,
+    session: Arc<Session>,
 }
 
 impl SessionKeychain {
     fn check(&self) -> Result<()> {
         let unchanged = CALLER.try_with(|c| {
-            let now = self
-                .broker
-                .ticket(&self.role, Some(&self.token_hash), &c.preset);
+            let now = self.broker.ticket(&self.session, &c.preset);
             now.is_some() && now == c.ticket
         });
         if unchanged == Ok(true) {
@@ -434,6 +430,7 @@ impl KeychainStore for SessionKeychain {
 struct SessionAudit {
     log: Box<dyn AuditSink>,
     broker: Arc<Broker>,
+    session: Arc<Session>,
 }
 
 impl AuditSink for SessionAudit {
@@ -460,6 +457,9 @@ impl AuditSink for SessionAudit {
     }
 
     fn record_pending(&self, preset: &str, action: &str, summary: &str) -> Result<i64> {
+        // Who asked, with the roles it has at this moment.
+        self.log
+            .set_session(&self.broker.session_label(&self.session));
         self.log.record_pending(preset, action, summary)
     }
 
@@ -494,24 +494,20 @@ impl AuditSink for SessionAudit {
 
 /// mcp-warden's `proxy_http`, after waiting for the vault and with what the
 /// question needs to know about the call.
-fn proxy_route(
-    tool: Tool,
-    broker: Arc<Broker>,
-    role: String,
-    token_hash: String,
-) -> ToolRoute<WardenServer> {
+fn proxy_route(tool: Tool, broker: Arc<Broker>, session: Arc<Session>) -> ToolRoute<WardenServer> {
     ToolRoute::new_dyn(tool, move |ctx: ToolCallContext<'_, WardenServer>| {
-        let (broker, role, token_hash) = (broker.clone(), role.clone(), token_hash.clone());
-        Box::pin(async move { proxy(&broker, &role, &token_hash, ctx).await })
+        let (broker, session) = (broker.clone(), session.clone());
+        Box::pin(async move { proxy(&broker, &session, ctx).await })
     })
 }
 
 async fn proxy(
     broker: &Broker,
-    role: &str,
-    token_hash: &str,
+    session: &Session,
     ctx: ToolCallContext<'_, WardenServer>,
 ) -> std::result::Result<CallToolResponse, McpError> {
+    session.touch();
+    let role = session.role.as_str();
     let server = ctx.service;
     let arguments = Value::Object(ctx.arguments.unwrap_or_default());
     let args: ProxyHttpArgs = serde_json::from_value(arguments).map_err(|e| {
@@ -520,7 +516,7 @@ async fn proxy(
     // A call the role could never make, or a paused agentkeys, is refused at
     // once: only a call that could run is worth asking for the password.
     // What the call is allowed now is what it may still be allowed later.
-    let ticket = broker.ticket(role, Some(token_hash), &args.preset_name);
+    let ticket = broker.ticket(session, &args.preset_name);
     let could_run = ticket.is_some();
     let mut waited = false;
     let refuse = |why: String| {
@@ -533,13 +529,7 @@ async fn proxy(
     };
     // Say why, or the agent takes it that the secret is gone.
     if !broker.serving() {
-        let why = if broker.paused() {
-            "the user has paused all agents in agentkeys; nothing was sent"
-        } else {
-            "the settings of agentkeys were changed outside the app and the user has not \
-             accepted them; nothing was sent"
-        };
-        return Err(refuse(why.into()));
+        return Err(refuse(not_serving(broker)));
     }
     if could_run {
         if broker.vault_state() == VaultState::New {
@@ -571,7 +561,7 @@ async fn proxy(
                 .wait_unlock(role, server.client_name(), secret)
                 .await
                 .map_err(|e| refuse(e.to_string()))?;
-            if broker.ticket(role, Some(token_hash), &args.preset_name) != ticket {
+            if broker.ticket(session, &args.preset_name) != ticket {
                 return Err(refuse(
                     "the user changed or stopped this access while the call waited; nothing \
                      was sent"
@@ -611,6 +601,17 @@ async fn proxy(
         .into_call_tool_result()
 }
 
+/// Why agents get nothing right now.
+fn not_serving(broker: &Broker) -> String {
+    if broker.paused() {
+        "the user has paused all agents in agentkeys; nothing was sent".into()
+    } else {
+        "the settings of agentkeys were changed outside the app and the user has not accepted \
+         them; nothing was sent"
+            .into()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AccessArgs {
@@ -622,7 +623,7 @@ struct AccessArgs {
 
 /// `request_access`: what an agent calls instead of asking for a key in
 /// the chat.
-fn access_tool(broker: Arc<Broker>, role: String) -> ToolRouter<WardenServer> {
+fn access_tool(broker: Arc<Broker>, session: Arc<Session>) -> ToolRouter<WardenServer> {
     let Value::Object(schema) = json!({
         "type": "object",
         "properties": {
@@ -657,10 +658,8 @@ fn access_tool(broker: Arc<Broker>, role: String) -> ToolRouter<WardenServer> {
     router.add_route(ToolRoute::new_dyn(
         tool,
         move |ctx: ToolCallContext<'_, WardenServer>| {
-            let (broker, role) = (broker.clone(), role.clone());
-            Box::pin(async move {
-                ask_access(&broker, &role, ctx.service.client_name(), ctx.arguments).map(Into::into)
-            })
+            let (broker, session) = (broker.clone(), session.clone());
+            Box::pin(async move { ask_access(&broker, &session, ctx.arguments).map(Into::into) })
         },
     ));
     router
@@ -668,10 +667,10 @@ fn access_tool(broker: Arc<Broker>, role: String) -> ToolRouter<WardenServer> {
 
 fn ask_access(
     broker: &Broker,
-    role: &str,
-    client: &str,
+    session: &Session,
     arguments: Option<JsonObject>,
 ) -> std::result::Result<CallToolResult, McpError> {
+    session.touch();
     let args: AccessArgs = serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
         .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
     if !broker.serving() {
@@ -683,8 +682,9 @@ fn ask_access(
     broker
         .approvals
         .ask_access(
-            role,
-            client,
+            &session.role,
+            Some(session.id),
+            session.client.get().map_or("", String::as_str),
             &args.service,
             &args.reason,
             args.url.as_deref(),
@@ -695,4 +695,238 @@ fn ask_access(
         "next": "The user was asked in the agentkeys app. Tell them, and call list_presets \
                  again once they say it is done."
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleArgs {
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// `request_role`: what an agent calls when its task needs another role of
+/// its project. Only the person gives one, and never in the agent's terminal.
+fn role_route(
+    broker: Arc<Broker>,
+    session: Arc<Session>,
+    audit: Arc<SessionAudit>,
+) -> ToolRoute<WardenServer> {
+    let Value::Object(schema) = json!({
+        "type": "object",
+        "properties": {
+            "role": {
+                "type": "string",
+                "description": "The role you need, e.g. `deployer`. Leave out to list the roles."
+            },
+            "reason": {
+                "type": "string",
+                "description": "What your task needs it for, in one sentence."
+            }
+        },
+        "additionalProperties": false
+    }) else {
+        unreachable!("json! of an object literal is an object")
+    };
+    let tool = Tool::new(
+        "request_role",
+        format!(
+            "You are `{}`. Call this when a task needs more access than `list_presets` shows: \
+             it asks the user for another role of your project, for this session only, and \
+             waits for the answer. Without `role` it lists the roles and what each may do, and \
+             asks nobody. NEVER ask the user to paste a key, token or password into the chat.",
+            session.role
+        ),
+        Arc::new(schema),
+    );
+    ToolRoute::new_dyn(tool, move |ctx: ToolCallContext<'_, WardenServer>| {
+        let (broker, session, audit) = (broker.clone(), session.clone(), audit.clone());
+        Box::pin(async move {
+            ask_role(&broker, &session, &audit, ctx.arguments)
+                .await
+                .map(Into::into)
+        })
+    })
+}
+
+/// The other roles of the default role's project and what each may do.
+fn offered(book: &Book, default: &Role) -> Vec<Value> {
+    book.role
+        .iter()
+        .filter(|r| r.project == default.project && r.name != default.name)
+        .map(|r| json!({ "role": r.id(), "secrets": book.reached(r) }))
+        .collect()
+}
+
+/// The session's default role as it is now, unless agents get nothing.
+fn default_role(broker: &Broker, session: &Session) -> std::result::Result<(Book, Role), McpError> {
+    if !broker.serving() {
+        return Err(McpError::invalid_request(not_serving(broker), None));
+    }
+    let book = broker.book();
+    let role = book
+        .role(&session.role)
+        .filter(|r| r.token_sha256 == session.token_hash)
+        .cloned()
+        .ok_or_else(|| McpError::invalid_request("this role no longer exists", None))?;
+    Ok((book, role))
+}
+
+async fn ask_role(
+    broker: &Broker,
+    session: &Arc<Session>,
+    audit: &SessionAudit,
+    arguments: Option<JsonObject>,
+) -> std::result::Result<CallToolResult, McpError> {
+    let refused = |e: WardenError| McpError::invalid_request(e.to_string(), None);
+    let answered = |status: &str, next: &str| {
+        Ok(CallToolResult::structured(
+            json!({ "status": status, "next": next }),
+        ))
+    };
+    session.touch();
+    let args: RoleArgs = serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
+        .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+    let (book, default) = default_role(broker, session)?;
+    let asked = args.role.as_deref().unwrap_or_default();
+    if asked.is_empty() {
+        return Ok(CallToolResult::structured(json!({
+            "role": default.id(),
+            "extra": broker.extras(session),
+            "available": offered(&book, &default),
+        })));
+    }
+    let wanted = if asked.contains('/') {
+        asked.to_string()
+    } else {
+        role_id(&default.project, asked)
+    };
+    let Some(role) = book.role(&wanted).filter(|r| r.project == default.project) else {
+        let level = |l: Level| format!("{l:?}").to_lowercase();
+        let list: Vec<String> = book
+            .role
+            .iter()
+            .filter(|r| r.project == default.project && r.name != default.name)
+            .map(|r| {
+                let secrets: Vec<String> = book
+                    .reached(r)
+                    .iter()
+                    .map(|(n, g)| format!("{n}: read {}, write {}", level(g.read), level(g.write)))
+                    .collect();
+                format!("{} ({})", r.name, secrets.join("; "))
+            })
+            .collect();
+        return Err(McpError::invalid_params(
+            format!(
+                "your project \"{}\" has no such role. Its other roles: {}",
+                default.project,
+                if list.is_empty() {
+                    "none".to_string()
+                } else {
+                    list.join(", ")
+                }
+            ),
+            None,
+        ));
+    };
+    let held = |default: &Role| {
+        wanted == session.role
+            || default.also.contains(&role.name)
+            || broker.extras(session).contains(&wanted)
+    };
+    const HELD: &str = "You have this role already. Call list_presets to see what you may do.";
+    if held(&default) {
+        return answered("granted", HELD);
+    }
+    let reason = args.reason.as_deref().unwrap_or_default();
+    if reason.trim().is_empty() {
+        return Err(McpError::invalid_params(
+            "say in `reason` what the role is needed for",
+            None,
+        ));
+    }
+    // No secret's name has a ':'.
+    let cooling = format!("role:{}", role.name);
+    if let Some(seconds) = broker.approvals.cooling(&session.role, &cooling) {
+        return Err(McpError::invalid_request(
+            format!(
+                "the user did not give this role a moment ago, so agentkeys does not ask again \
+                 for {seconds} s; ask the user before you try again"
+            ),
+            None,
+        ));
+    }
+    match broker.vault_state() {
+        VaultState::New => {
+            return Err(McpError::invalid_request(
+                "the user has not set a password in agentkeys yet",
+                None,
+            ));
+        }
+        VaultState::Locked => {
+            let client = session.client.get().map_or("", String::as_str);
+            broker
+                .wait_unlock(&session.role, client, &cooling)
+                .await
+                .map_err(refused)?;
+        }
+        VaultState::Unlocked => {}
+    }
+    // As it is after the wait.
+    let epoch = broker.epoch();
+    let (book, default) = default_role(broker, session)?;
+    if held(&default) {
+        return answered("granted", HELD);
+    }
+    let Some(grants) = book.role(&wanted).map(|r| book.reached(r)) else {
+        return Err(McpError::invalid_request(
+            "this role no longer exists",
+            None,
+        ));
+    };
+    let event = audit
+        .record_pending(&wanted, "request_role", &format!("role {wanted}"))
+        .map_err(refused)?;
+    let holds = || {
+        broker.vault_state() == VaultState::Unlocked && broker.serving() && broker.epoch() == epoch
+    };
+    let said = broker
+        .approvals
+        .ask_role(session, &wanted, reason, grants, holds)
+        .await;
+    let (decision, source) = match &said {
+        Ok(Some((true, source))) => (AuditDecision::Approved, *source),
+        Ok(Some((false, source))) => (AuditDecision::Denied, *source),
+        Ok(None) => (AuditDecision::Timeout, None),
+        Err(_) => (AuditDecision::Failed, None),
+    };
+    if source == Some(Source::App) {
+        broker.answered(event, Source::App);
+    }
+    audit.record_decision(event, decision).map_err(refused)?;
+    said.map_err(refused)?;
+    // No strike when agentkeys itself took the question back.
+    if decision == AuditDecision::Timeout || (decision == AuditDecision::Denied && source.is_some())
+    {
+        broker.approvals.struck(&session.role, &cooling);
+    }
+    match decision {
+        AuditDecision::Approved => {
+            broker.approvals.forgive(&session.role, Some(&cooling));
+            answered(
+                "granted",
+                "Call list_presets again: it shows what you may do now. Preset names can \
+                 have changed.",
+            )
+        }
+        AuditDecision::Timeout => answered(
+            "timeout",
+            "The user did not answer. Tell them you are waiting and ask before you try again.",
+        ),
+        _ => answered(
+            "denied",
+            "The user did not give this role. Do not try again; ask them how to go on.",
+        ),
+    }
 }

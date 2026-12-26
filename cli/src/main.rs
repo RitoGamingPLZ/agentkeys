@@ -457,7 +457,12 @@ fn main() -> Result<()> {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         };
-                        println!("{}  terminal={term}  grants: {grants}", r.id());
+                        let also = if r.also.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  also: {}", r.also.join(", "))
+                        };
+                        println!("{}  terminal={term}  grants: {grants}{also}", r.id());
                     }
                 }
                 RoleCmd::Add {

@@ -67,7 +67,15 @@ async fn agents_are_offered_no_tool_that_reveals_a_secret() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["list_presets", "proxy_http", "request_access"]);
+    assert_eq!(
+        names,
+        [
+            "list_presets",
+            "proxy_http",
+            "request_access",
+            "request_role"
+        ]
+    );
 
     let r = agent
         .tool("get_secret_for_env", json!({ "name": "secret/github" }))

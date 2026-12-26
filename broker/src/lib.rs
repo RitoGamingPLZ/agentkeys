@@ -17,7 +17,7 @@ pub mod vault;
 
 pub use approvals::{Answer, Approvals, Pending, PendingKind, Scope, Source};
 pub use book::{Book, Grant, Level, Role, SecretEntry, SendAs};
-pub use broker::{Activity, Broker, UNLOCK_MINUTES};
+pub use broker::{Activity, Broker, SessionInfo, UNLOCK_MINUTES};
 pub use vault::{Kdf, VaultState};
 
 /// The account's own agentkeys data folder, derived from the OS rather than

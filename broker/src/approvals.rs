@@ -5,8 +5,8 @@
 //! elicitation on the session that made the call, when the role allows it.
 //! Nothing else reaches a question over the network.
 
-use crate::book::SecretEntry;
-use crate::broker::Broker;
+use crate::book::{Grant, SecretEntry};
+use crate::broker::{Broker, Session};
 use crate::vault::VaultState;
 use async_trait::async_trait;
 use mcp_warden_core::approval::{
@@ -20,7 +20,7 @@ use rmcp::model::{
 use rmcp::service::{ElicitationMode, Peer, PeerRequestOptions, RoleServer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
 
@@ -36,6 +36,7 @@ const PERSON_NEEDS: Duration = Duration::from_secs(1);
 /// The unlock question has its own place, so it can always be asked.
 const MAX_CALLS: usize = 5;
 const MAX_ACCESS: usize = 3;
+const MAX_ROLES: usize = 3;
 
 /// An access request nobody answered goes after this long.
 const ACCESS_LASTS: chrono::TimeDelta = chrono::TimeDelta::hours(24);
@@ -61,6 +62,8 @@ pub struct Pending {
     pub role: String,
     /// The agent program, as it named itself.
     pub client: String,
+    /// The session that asked; `None` for the unlock all sessions share.
+    pub session: Option<u64>,
     pub asked_at: chrono::DateTime<chrono::Utc>,
     #[serde(flatten)]
     pub kind: PendingKind,
@@ -84,6 +87,15 @@ pub enum PendingKind {
         /// The agent's terminal is asking this too.
         in_terminal: bool,
     },
+    /// The session asks for another role of its project.
+    Role {
+        /// `project/role`.
+        wanted: String,
+        reason: String,
+        /// What the wanted role may do now.
+        grants: BTreeMap<String, Grant>,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    },
     /// The agent needs a secret or access it does not have.
     Access {
         service: String,
@@ -102,7 +114,8 @@ impl PendingKind {
         match self {
             Self::Unlock { .. } => 0,
             Self::Call { .. } => 1,
-            Self::Access { .. } => 2,
+            Self::Role { .. } => 2,
+            Self::Access { .. } => 3,
         }
     }
 }
@@ -120,6 +133,8 @@ pub enum Answer {
     Once,
     /// This and the session's next calls of this kind, for the window.
     Window,
+    /// A role only: every session of the asking role gets it from now on.
+    Always,
     Deny,
 }
 
@@ -134,12 +149,21 @@ pub enum Source {
 /// A decision and, unless agentkeys itself made it, where the person did.
 type Decided = (ApprovalDecision, Option<Source>);
 
+/// Whether the role was given and, unless agentkeys itself said no, where
+/// the person answered.
+pub(crate) type Given = (bool, Option<Source>);
+
 enum Reply {
     None,
     Call {
         reply: oneshot::Sender<Decided>,
         /// What the question is about, see [`Broker::ticket`].
         ticket: String,
+        session: Weak<Session>,
+    },
+    Role {
+        reply: oneshot::Sender<Given>,
+        session: Weak<Session>,
     },
     /// Every waiting call listens to the one channel. `false`: the person
     /// dismissed it. Dropped: agentkeys took the question back.
@@ -317,14 +341,14 @@ impl Approvals {
     /// Answer a question from the app. `false`: it is no longer open
     /// (answered, timed out, or the agent went away), so nothing was
     /// approved. An unlock question can only be denied here: unlocking takes
-    /// the password.
+    /// the password. So can a role question: [`Broker::answer`] gives roles.
     pub fn answer(&self, id: u64, answer: Answer) -> bool {
         self.answer_from(id, answer, Some(Source::App))
     }
 
     /// `source` is `None` when agentkeys takes the question back itself.
     fn answer_from(&self, id: u64, answer: Answer, source: Option<Source>) -> bool {
-        if answer != Answer::Deny && self.is_unlock(id) {
+        if answer != Answer::Deny && (answer == Answer::Always || self.only_denied(id)) {
             return false;
         }
         let Some(open) = self.take(id) else {
@@ -336,22 +360,41 @@ impl Approvals {
                 let decision = match answer {
                     Answer::Once => ApprovalDecision::Approved,
                     Answer::Window => ApprovalDecision::ApprovedForWindow,
-                    Answer::Deny => ApprovalDecision::Denied,
+                    // `Always` never comes this far.
+                    Answer::Deny | Answer::Always => ApprovalDecision::Denied,
                 };
                 reply.send((decision, source)).is_ok()
             }
+            Reply::Role { reply, .. } => reply.send((false, source)).is_ok(),
             Reply::Unlock { unlocked, .. } => {
                 source.is_none() || unlocked.send(Some(false)).is_ok()
             }
         }
     }
 
-    fn is_unlock(&self, id: u64) -> bool {
+    fn only_denied(&self, id: u64) -> bool {
         let open = self.open.lock().unwrap();
         matches!(
             open.1.get(&id).map(|o| &o.reply),
-            Some(Reply::Unlock { .. })
+            Some(Reply::Unlock { .. } | Reply::Role { .. })
         )
+    }
+
+    /// The session of an open role question.
+    pub(crate) fn role_asker(&self, id: u64) -> Option<Weak<Session>> {
+        match &self.open.lock().unwrap().1.get(&id)?.reply {
+            Reply::Role { session, .. } => Some(session.clone()),
+            _ => None,
+        }
+    }
+
+    /// Take a role question off the list, to say what came of it.
+    pub(crate) fn take_role(&self, id: u64) -> Option<oneshot::Sender<Given>> {
+        self.role_asker(id)?;
+        match self.take(id)?.reply {
+            Reply::Role { reply, .. } => Some(reply),
+            _ => None,
+        }
     }
 
     fn ids(&self, which: impl Fn(&Open) -> bool) -> Vec<u64> {
@@ -378,22 +421,41 @@ impl Approvals {
         });
     }
 
-    /// Deny the calls waiting for an answer, as locking does.
+    /// Deny the calls and role requests waiting for an answer, as locking
+    /// does.
     pub(crate) fn deny_calls(&self) {
-        self.take_back(|o| matches!(o.reply, Reply::Call { .. }));
+        self.take_back(|o| matches!(o.reply, Reply::Call { .. } | Reply::Role { .. }));
     }
 
     pub(crate) fn deny_unlock(&self) {
         self.take_back(|o| matches!(o.reply, Reply::Unlock { .. }));
     }
 
-    /// Deny the call questions whose ticket no longer holds: `current` is
-    /// the ticket of a role and preset now.
-    pub(crate) fn revoke(&self, current: impl Fn(&str, &str) -> Option<String>) {
+    /// Deny the questions that are no longer about what they show: a call
+    /// whose ticket no longer holds (`ticket` of its session and preset now),
+    /// and a role whose grants are not what they were.
+    pub(crate) fn revoke(
+        &self,
+        ticket: impl Fn(&Session, &str) -> Option<String>,
+        grants: impl Fn(&str) -> Option<BTreeMap<String, Grant>>,
+    ) {
         self.take_back(|o| match (&o.reply, &o.pending.kind) {
-            (Reply::Call { ticket, .. }, PendingKind::Call { secret, .. }) => {
-                current(&o.pending.role, secret).as_ref() != Some(ticket)
-            }
+            (
+                Reply::Call {
+                    ticket: asked,
+                    session,
+                    ..
+                },
+                PendingKind::Call { secret, .. },
+            ) => session.upgrade().and_then(|s| ticket(&s, secret)).as_ref() != Some(asked),
+            (
+                Reply::Role { .. },
+                PendingKind::Role {
+                    wanted,
+                    grants: shown,
+                    ..
+                },
+            ) => grants(wanted).as_ref() != Some(shown),
             _ => false,
         });
     }
@@ -418,15 +480,12 @@ impl Approvals {
     pub fn ask_access(
         &self,
         role: &str,
+        session: Option<u64>,
         client: &str,
         service: &str,
         reason: &str,
         url: Option<&str>,
     ) -> Result<()> {
-        let text = |s: &str, max| {
-            let lines = s.replace(['\n', '\r', '\t'], " ");
-            sanitise_for_prompt(&visible(&lines), max)
-        };
         let kind = PendingKind::Access {
             service: text(service, 80),
             reason: text(reason, 400),
@@ -442,7 +501,7 @@ impl Approvals {
                     if s.to_lowercase() == service)
         });
         if !known {
-            self.add(role, client, kind, Reply::None, true)?;
+            self.add(role, session, client, kind, Reply::None, true)?;
         }
         Ok(())
     }
@@ -474,7 +533,7 @@ impl Approvals {
                     waiting: 1,
                 };
                 let kind = PendingKind::Unlock { expires_at: until };
-                (self.add(role, client, kind, reply, true)?, rx)
+                (self.add(role, None, client, kind, reply, true)?, rx)
             }
         };
         Ok(Waiting {
@@ -508,9 +567,50 @@ impl Approvals {
         self.bump();
     }
 
+    /// Ask for the role `wanted` and wait for the person. `holds` says
+    /// whether what the question shows is still so.
+    pub(crate) async fn ask_role(
+        &self,
+        session: &Arc<Session>,
+        wanted: &str,
+        reason: &str,
+        grants: BTreeMap<String, Grant>,
+        holds: impl Fn() -> bool,
+    ) -> Result<Option<Given>> {
+        let (reply, answer) = oneshot::channel();
+        let kind = PendingKind::Role {
+            wanted: wanted.to_string(),
+            reason: text(reason, 400),
+            grants,
+            expires_at: chrono::Utc::now() + ANSWER_WITHIN,
+        };
+        let id = self.add(
+            &session.role,
+            Some(session.id),
+            session.client.get().map_or("", String::as_str),
+            kind,
+            Reply::Role {
+                reply,
+                session: Arc::downgrade(session),
+            },
+            true,
+        )?;
+        let _withdraw = Withdraw(self, id);
+        // Locked or changed just now: that denied what was open before this
+        // question was.
+        if !holds() {
+            return Ok(Some((false, None)));
+        }
+        Ok(tokio::time::timeout(ANSWER_WITHIN, answer)
+            .await
+            .ok()
+            .map(|said| said.unwrap_or((false, None))))
+    }
+
     fn add(
         &self,
         role: &str,
+        session: Option<u64>,
         client: &str,
         kind: PendingKind,
         reply: Reply,
@@ -521,8 +621,18 @@ impl Approvals {
             let most = match kind {
                 PendingKind::Call { .. } => Some(MAX_CALLS),
                 PendingKind::Access { .. } => Some(MAX_ACCESS),
+                PendingKind::Role { .. } => Some(MAX_ROLES),
                 PendingKind::Unlock { .. } => None,
             };
+            // Never the same request twice on the screen.
+            if let PendingKind::Role { wanted, .. } = &kind && open.1.values().any(|o| {
+                o.pending.session == session
+                    && matches!(&o.pending.kind, PendingKind::Role { wanted: w, .. } if w == wanted)
+            }) {
+                return Err(WardenError::Executor(
+                    "this session already asks for this role; wait for the user's answer".into(),
+                ));
+            }
             let same = open
                 .1
                 .values()
@@ -538,7 +648,8 @@ impl Approvals {
             let pending = Pending {
                 id,
                 role: role.to_string(),
-                client: sanitise_for_prompt(&visible(client), 100),
+                client: sanitised_client(client),
+                session,
                 asked_at: chrono::Utc::now(),
                 kind,
             };
@@ -625,6 +736,17 @@ pub(crate) struct Caller {
 
 tokio::task_local! {
     pub(crate) static CALLER: Caller;
+}
+
+/// An agent's text as one line of a question.
+fn text(s: &str, max: usize) -> String {
+    let lines = s.replace(['\n', '\r', '\t'], " ");
+    sanitise_for_prompt(&visible(&lines), max)
+}
+
+/// The agent program's name as it is shown.
+pub(crate) fn sanitised_client(client: &str) -> String {
+    sanitise_for_prompt(&visible(client), 100)
 }
 
 /// Write out the characters a person cannot see: controls (also DEL and C1),
@@ -763,10 +885,7 @@ async fn ask_in_terminal(
 /// Asks on behalf of one agent session.
 pub(crate) struct AskPerson {
     pub(crate) broker: Arc<Broker>,
-    pub(crate) role: String,
-    /// The token the session was opened with, hashed.
-    pub(crate) token_hash: String,
-    pub(crate) client: Arc<OnceLock<String>>,
+    pub(crate) session: Arc<Session>,
     pub(crate) windows: Windows,
 }
 
@@ -787,15 +906,17 @@ impl ApprovalTransport for AskPerson {
         let Ok(caller) = CALLER.try_with(Clone::clone) else {
             return Ok(ApprovalDecision::Denied);
         };
+        let session = &self.session;
+        let role = session.role.as_str();
         // Also for a call that waited behind another one: nothing may have
         // changed since it arrived.
         let now = || {
             self.broker
-                .ticket(&self.role, Some(&self.token_hash), &req.preset)
+                .ticket(session, &req.preset)
                 .filter(|_| self.broker.vault_state() == VaultState::Unlocked)
         };
         // Read before the ticket: a change in between ends the window.
-        let epoch = self.broker.epoch();
+        let epoch = self.broker.epoch_of(session);
         let Some(ticket) = now().filter(|t| Some(t) == caller.ticket.as_ref()) else {
             return Ok(ApprovalDecision::Denied);
         };
@@ -819,7 +940,7 @@ impl ApprovalTransport for AskPerson {
             Some((s, _)) => (s, Some(Scope::Change)),
             None => (req.preset.as_str(), None),
         };
-        if let Some(seconds) = approvals.cooling(&self.role, secret) {
+        if let Some(seconds) = approvals.cooling(role, secret) {
             return Err(WardenError::Executor(format!(
                 "the user did not allow this a moment ago, so agentkeys does not ask again for \
                  {seconds} s; ask the user before you try again"
@@ -828,7 +949,7 @@ impl ApprovalTransport for AskPerson {
         let book = self.broker.book();
         let data = with_settings(book.secret(secret), caller.has_body, caller.data.as_deref());
         let terminal = Some(&caller).filter(|c| {
-            book.role(&self.role).is_some_and(|r| r.terminal)
+            self.broker.terminal_allowed(session)
                 && book.secret(secret).is_some_and(|s| !s.always_ask)
                 // A yes in the terminal must be a yes to all of it.
                 && data.as_ref().is_none_or(|d| d.len() <= MAX_TERMINAL_DATA)
@@ -853,8 +974,9 @@ impl ApprovalTransport for AskPerson {
 
         let (reply, mut answer) = oneshot::channel();
         let id = approvals.add(
-            &self.role,
-            self.client.get().map_or("", String::as_str),
+            role,
+            Some(session.id),
+            session.client.get().map_or("", String::as_str),
             PendingKind::Call {
                 secret: req.preset.clone(),
                 summary: summary.clone(),
@@ -868,6 +990,7 @@ impl ApprovalTransport for AskPerson {
             Reply::Call {
                 reply,
                 ticket: ticket.clone(),
+                session: Arc::downgrade(session),
             },
             terminal.is_none_or(|c| c.waited),
         )?;
@@ -881,9 +1004,8 @@ impl ApprovalTransport for AskPerson {
         let message = terminal.map(|c| {
             let data = data.as_ref().map_or(String::new(), |d| format!("{d}\n"));
             let message = format!(
-                "agentkeys: may {} use the secret \"{secret}\"?\n{summary}\n{data}\
-                 Accept to allow once, decline to deny.",
-                self.role
+                "agentkeys: may {role} use the secret \"{secret}\"?\n{summary}\n{data}\
+                 Accept to allow once, decline to deny."
             );
             (c.peer.clone(), message)
         });
@@ -912,9 +1034,10 @@ impl ApprovalTransport for AskPerson {
         caller.note.lock().unwrap().answered = source;
         match decision {
             ApprovalDecision::Approved | ApprovalDecision::ApprovedForWindow => {
-                approvals.forgive(&self.role, Some(secret));
+                approvals.forgive(role, Some(secret));
                 // Answered after a change: allows this call at most.
-                let unchanged = self.broker.epoch() == epoch && now().as_ref() == Some(&ticket);
+                let unchanged =
+                    self.broker.epoch_of(session) == epoch && now().as_ref() == Some(&ticket);
                 if decision == ApprovalDecision::ApprovedForWindow
                     && unchanged
                     && let Some(window) = window
@@ -930,7 +1053,7 @@ impl ApprovalTransport for AskPerson {
             }
             ApprovalDecision::Denied if source.is_none() => Ok(ApprovalDecision::Denied),
             refused => {
-                approvals.struck(&self.role, secret);
+                approvals.struck(role, secret);
                 Ok(refused)
             }
         }
@@ -968,8 +1091,9 @@ mod tests {
     #[test]
     fn roles_have_their_own_limits_and_old_access_requests_go() {
         let approvals = Arc::new(Approvals::default());
-        let ask =
-            |role: &str, service: &str| approvals.ask_access(role, "c", service, "because", None);
+        let ask = |role: &str, service: &str| {
+            approvals.ask_access(role, None, "c", service, "because", None)
+        };
         for service in ["a", "b", "c"] {
             ask("shop/builder", service).unwrap();
         }
