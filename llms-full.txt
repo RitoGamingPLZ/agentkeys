@@ -12,7 +12,7 @@ When developers run multiple AI coding agents across side projects (for example 
 `agentkeys` puts one small encrypted vault on the user's computer:
 1. Secrets are global or scoped to one project, pinned to one HTTPS `base_url`, optional path regexes, and optional `always_ask`.
 2. Roles (`<project>/<name>`) get their own bearer token (`ak_...`) and per-secret `read` (`GET`/`HEAD`) and `write` (`POST`/`PUT`/`PATCH`/`DELETE`) grants (`off`, `ask`, `allow`).
-3. Agents connect to `http://127.0.0.1:47321/mcp` using their role token and call three tools: `list_presets`, `proxy_http`, and `request_access`. (`get_secret_for_env` is intentionally disabled.)
+3. Agents connect to `http://127.0.0.1:47321/mcp` using their role token and call four tools: `list_presets`, `proxy_http`, `request_access`, and `request_role`. (`get_secret_for_env` is intentionally disabled.)
 4. Credentials are encrypted inside the OS credential store (Windows Credential Manager local persistence, macOS Keychain, Linux Secret Service) under a random 256-bit vault key wrapped via Argon2id + ChaCha20-Poly1305.
 5. Approvals work either inline inside the agent's terminal via MCP form elicitation (empty schema, Approve/Decline) or in `agentkeys-ask` (native Slint software-rendered popup, ~13 MB RAM on Linux, no focus stealing, scroll-to-end gate, 900 ms accidental-click guard).
 6. Approvals "for 15 minutes" apply only to one session, one preset revision, and separately to reading vs changing. Any edit, lock, pause, token rotation, or reset invalidates open windows immediately.
@@ -47,9 +47,10 @@ When connected to `agentkeys`:
 2. Call `proxy_http` with `preset_name`, relative `path`, `method`, optional `query`, and optional JSON `body`.
    - Combined `allow`+`allow` presets are named `<secret>`.
    - Otherwise read is `<secret>.read` and write is `<secret>.write`.
-3. If missing, call `request_access` with `service`, `reason`, and optional `url`.
-4. Never ask the user for raw API keys, tokens, or vault passwords.
-5. On denial or cooldown, stop retrying and inform the user.
+3. If the task needs more access, call `request_role` (no arguments lists the roles of your project; `role` and `reason` ask the user). The role lasts for this session unless the user adds it for good.
+4. If missing, call `request_access` with `service`, `reason`, and optional `url`.
+5. Never ask the user for raw API keys, tokens, or vault passwords.
+6. On denial or cooldown, stop retrying and inform the user.
 
 ## Connect snippets
 

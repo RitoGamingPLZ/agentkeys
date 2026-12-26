@@ -1,6 +1,6 @@
 # agentkeys Claude Code Plugin
 
-Installs the `agentkeys` skill so Claude Code automatically discovers role-scoped API presets with `list_presets`, calls `proxy_http`, requests missing access with `request_access`, and stops asking you to paste secrets into chat.
+Installs the `agentkeys` skill so Claude Code automatically discovers role-scoped API presets with `list_presets`, calls `proxy_http`, asks for another role with `request_role` or missing access with `request_access`, and stops asking you to paste secrets into chat.
 
 ## Install
 

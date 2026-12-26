@@ -9,6 +9,7 @@ Follow the canonical skill instructions at [`skills/agentkeys/SKILL.md`](../../.
 
 1. Call `list_presets` before any external HTTP API call. Never ask the user to paste an API key or vault password into chat.
 2. Invoke `proxy_http` with a preset from `list_presets` (`<secret>.read` for GET/HEAD, `<secret>.write` for changes, or `<secret>` when both are `allow`).
-3. If no preset matches, call `request_access` with `service`, `reason`, and optional `url`.
-4. Wait for approvals (terminal elicitation or `agentkeys-ask` popup). Respect denials and cooldowns (do not loop-retry).
-5. Never read another project's role token or suggest bypassing allow-lists.
+3. If the task needs more access than `list_presets` shows, call `request_role` (no arguments lists your project's roles; `role` and `reason` ask the user for one, for this session).
+4. If no preset or role matches, call `request_access` with `service`, `reason`, and optional `url`.
+5. Wait for approvals (terminal elicitation or `agentkeys-ask` popup). Respect denials and cooldowns (do not loop-retry).
+6. Never read another project's role token or suggest bypassing allow-lists.
