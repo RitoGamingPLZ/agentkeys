@@ -13,3 +13,11 @@ awk -v v="$version" '/^version = / && mine { sub(/"[^"]*"/, "\"" v "\""); mine =
 mv "$root/app/Cargo.lock.new" "$root/app/Cargo.lock"
 grep -q "^version = \"$version\"" "$root/app/Cargo.toml"
 grep -A1 '^name = "agentkeys"' "$root/app/Cargo.lock" | grep -q "^version = \"$version\""
+awk -v v="$version" '!done && /^version = / { $0 = "version = \"" v "\""; done = 1 } { print }' \
+	"$root/cli/Cargo.toml" >"$root/cli/Cargo.toml.new"
+mv "$root/cli/Cargo.toml.new" "$root/cli/Cargo.toml"
+awk -v v="$version" '/^version = / && mine { sub(/"[^"]*"/, "\"" v "\""); mine = 0 } /^name = / { mine = ($0 ~ /^name = "agentkeys-cli"\r?$/) } { print }' \
+	"$root/Cargo.lock" >"$root/Cargo.lock.new"
+mv "$root/Cargo.lock.new" "$root/Cargo.lock"
+grep -q "^version = \"$version\"" "$root/cli/Cargo.toml"
+grep -A1 '^name = "agentkeys-cli"' "$root/Cargo.lock" | grep -q "^version = \"$version\""

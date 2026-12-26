@@ -80,7 +80,7 @@ jobs:
           powershell -NoProfile -Command "Compress-Archive -Path portable/* -DestinationPath ../dist/agentkeys-windows-x64-portable.zip"
           cd ..
           cargo build --locked --release -p agentkeys-cli
-          target/release/agentkeys-cli.exe --version
+          target/release/agentkeys-cli.exe --version | grep -Fq "$VERSION"
           target/release/agentkeys-cli.exe connect shop/builder --client claude-code >/dev/null
           mkdir cli-dist
           cp target/release/agentkeys-cli.exe LICENSE cli-dist/
@@ -102,7 +102,7 @@ jobs:
           cd ..
           cargo build --locked --release -p agentkeys-cli
           test "$(lipo -archs target/release/agentkeys-cli)" = arm64
-          target/release/agentkeys-cli --version
+          target/release/agentkeys-cli --version | grep -Fq "$VERSION"
           target/release/agentkeys-cli connect shop/builder --client claude-code >/dev/null
           mkdir -p cli-dist
           cp target/release/agentkeys-cli LICENSE cli-dist/
@@ -122,7 +122,7 @@ jobs:
           cp THIRD-PARTY.txt ../dist/
           cd ..
           cargo build --locked --release -p agentkeys-cli
-          target/release/agentkeys-cli --version
+          target/release/agentkeys-cli --version | grep -Fq "$VERSION"
           target/release/agentkeys-cli connect shop/builder --client claude-code >/dev/null
           mkdir -p cli-dist
           cp target/release/agentkeys-cli LICENSE cli-dist/
@@ -140,8 +140,10 @@ jobs:
           server=$!
           sleep 3
           AGENTKEYS_DOWNLOAD_URL=http://127.0.0.1:8765 powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1
+          AGENTKEYS_DOWNLOAD_URL=http://127.0.0.1:8765 AGENTKEYS_INSTALL_DIR="$RUNNER_TEMP/cli-inst" powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1 -Cli
           kill $server
           rm dist/SHA256SUMS
+          "$RUNNER_TEMP/cli-inst/agentkeys-cli.exe" --version | grep -Fq "$VERSION"
           python packaging/agentkeys/smoke.py "$LOCALAPPDATA/agentkeys/agentkeys.exe"
           python packaging/agentkeys/battle.py "$LOCALAPPDATA/agentkeys/agentkeys.exe"
           mkdir "$RUNNER_TEMP/portable"
