@@ -134,8 +134,11 @@ def measure_idle(command):
             print(f"  {name} ({pid}): {use['private'] / 2**20:.1f} MB / "
                   f"{use['shared'] / 2**20:.1f} MB")
         print(f"  CPU time of all of them in {IDLE_SECONDS} s: {cpu:.2f} s", flush=True)
-        # An AppImage's runtime carries the app's name too: take the largest.
-        own = [use["private"] for _, name, use in found if name.startswith("agentkeys")]
+        # Ignore AppImage launchers (named "agentkeys-linux" on Linux) when the
+        # core binary itself is present.
+        own = [use["private"] for _, name, use in found if name in ("agentkeys", "agentkeys.exe")]
+        if not own:
+            own = [use["private"] for _, name, use in found if name.startswith("agentkeys")]
         if not own:
             print("warning: the app's process was not found", flush=True)
             return

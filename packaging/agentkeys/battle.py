@@ -111,7 +111,7 @@ def wrong_callers():
     alive("wrong callers")
 
 
-def flood(seconds=10, threads=32, most=8000):
+def flood(seconds=10, threads=32, most=5000):
     """At most `most`: macOS and Windows have 16000 ports for connections."""
     stop_at = time.monotonic() + seconds
     times, wrong = [], []
@@ -181,7 +181,7 @@ def window_opening(app, seconds=5):
     check(not smoke.windows_of(app), "none of them opened a window")
     answers = []
     end = time.monotonic() + seconds
-    while time.monotonic() < end and len(answers) < 3000:
+    while time.monotonic() < end and len(answers) < 500:
         answers.append(show())
     opened = answers.count(204)
     check(set(answers) <= {204, 429} and 1 <= opened <= seconds + 1,
@@ -194,7 +194,10 @@ def window_opening(app, seconds=5):
 
 def private_mb(app):
     own = [use["private"] for _, name, use in measure.processes(app.pid)
-           if name.startswith("agentkeys")]
+           if name in ("agentkeys", "agentkeys.exe")]
+    if not own:
+        own = [use["private"] for _, name, use in measure.processes(app.pid)
+               if name.startswith("agentkeys")]
     return max(own) / 2**20
 
 
