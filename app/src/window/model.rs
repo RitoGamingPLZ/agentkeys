@@ -175,6 +175,9 @@ pub struct Event {
     pub preset: String,
     pub summary: String,
     pub decision: Option<String>,
+    /// How the call ended. Only whether it did matters here.
+    #[serde(default)]
+    pub outcome: Option<Value>,
     #[serde(default)]
     pub answered_in: Option<String>,
 }
@@ -349,14 +352,28 @@ pub fn secret_entry(f: SecretInput) -> Result<(Value, Option<Hidden>), &'static 
 
 /// The roles that may use a secret.
 pub fn used_by<'a>(roles: &'a [Role], secret: &str) -> Vec<&'a str> {
+    let also = |r: &Role, o: &Role| r.project == o.project && r.also.contains(&o.name);
+    let own = |r: &Role| r.grants.contains_key(secret);
     roles
         .iter()
-        .filter(|r| r.grants.contains_key(secret))
+        .filter(|r| own(r) || roles.iter().any(|o| also(r, o) && own(o)))
         .map(|r| r.id.as_str())
         .collect()
 }
 
-pub fn access_summary(grants: &BTreeMap<String, Grant>) -> String {
+const NO_ACCESS: &str = "No access";
+
+/// What the role itself may do, and the roles it also gets.
+pub fn role_access(role: &Role) -> String {
+    let own = access_summary(&role.grants);
+    match role.also.as_slice() {
+        [] => own,
+        also if own == NO_ACCESS => format!("+ {}", also.join(", ")),
+        also => format!("{own}, + {}", also.join(", ")),
+    }
+}
+
+fn access_summary(grants: &BTreeMap<String, Grant>) -> String {
     let word = |level: Level| match level {
         Level::Off => None,
         Level::Ask => Some("ask"),
@@ -373,7 +390,7 @@ pub fn access_summary(grants: &BTreeMap<String, Grant>) -> String {
         })
         .collect();
     if parts.is_empty() {
-        "No access".into()
+        NO_ACCESS.into()
     } else {
         parts.join(", ")
     }
@@ -403,7 +420,7 @@ pub fn found_roles<'a>(o: &'a Overview, search: &str) -> Vec<&'a Role> {
     let mut found: Vec<&Role> = o
         .roles
         .iter()
-        .filter(|r| matches(&query, &[&r.id, &access_summary(&r.grants)]))
+        .filter(|r| matches(&query, &[&r.id, &role_access(r)]))
         .collect();
     found.sort_by_key(|r| (r.id.to_lowercase(), r.id.clone()));
     found
@@ -464,6 +481,8 @@ pub fn decision_text(event: &Event) -> String {
         "timeout" => "No answer",
         "refused" => "Not allowed",
         "failed" => "Could not ask",
+        // Ended before anyone answered.
+        _ if event.outcome.is_some() => "Cancelled",
         _ => "Waiting",
     };
     let place = match (decision, event.answered_in.as_deref()) {
@@ -743,6 +762,19 @@ mod tests {
         assert_eq!(read.len(), 1);
         assert_eq!(access_summary(&grants), "a (read yes, change ask)");
         assert_eq!(access_summary(&BTreeMap::new()), "No access");
+        let role = |name: &str, grants: Value, also: Value| -> Role {
+            serde_json::from_value(json!({"id": format!("shop/{name}"), "project": "shop",
+                "name": name, "grants": grants, "terminal": true, "also": also}))
+            .unwrap()
+        };
+        let roles = [
+            role("reader", json!({}), json!(["builder"])),
+            role("builder", json!({"a": {"read": "allow"}}), json!([])),
+            role("nobody", json!({}), json!([])),
+        ];
+        assert_eq!(role_access(&roles[0]), "+ builder");
+        assert_eq!(role_access(&roles[1]), "a (read yes)");
+        assert_eq!(used_by(&roles, "a"), ["shop/reader", "shop/builder"]);
     }
 
     #[test]
@@ -800,6 +832,7 @@ mod tests {
             preset: "github".into(),
             summary: "GET x".into(),
             decision: Some("approved".into()),
+            outcome: None,
             answered_in: Some("terminal".into()),
         };
         assert_eq!(decision_text(&event), "You allowed it in the terminal");
@@ -807,6 +840,8 @@ mod tests {
         assert_eq!(decision_text(&event), "Allowed by role");
         event.decision = None;
         assert_eq!(decision_text(&event), "Waiting");
+        event.outcome = Some(json!({}));
+        assert_eq!(decision_text(&event), "Cancelled");
     }
 
     #[test]

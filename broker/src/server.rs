@@ -14,7 +14,7 @@ use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use mcp_warden::executor::ActionExecutor;
+use mcp_warden::executor::{ActionExecutor, NOT_DECIDED};
 use mcp_warden::mcp::server::{ProxyHttpArgs, WardenServer};
 use mcp_warden_core::audit::{AuditDecision, AuditEvent, AuditFilter, AuditOutcome, AuditSink};
 use mcp_warden_core::error::{Result, WardenError};
@@ -773,6 +773,22 @@ fn default_role(broker: &Broker, session: &Session) -> std::result::Result<(Book
     Ok((book, role))
 }
 
+/// The audit event of a role question until it is answered. Dropped before
+/// that, it says that nobody decided.
+struct Undecided<'a>(&'a SessionAudit, Option<i64>);
+
+impl Drop for Undecided<'_> {
+    fn drop(&mut self) {
+        let Some(event) = self.1.take() else {
+            return;
+        };
+        let message = NOT_DECIDED.to_string();
+        if let Err(e) = self.0.record_outcome(event, AuditOutcome::Err { message }) {
+            tracing::warn!("could not record that a call ended: {e}");
+        }
+    }
+}
+
 async fn ask_role(
     broker: &Broker,
     session: &Arc<Session>,
@@ -891,10 +907,13 @@ async fn ask_role(
     let holds = || {
         broker.vault_state() == VaultState::Unlocked && broker.serving() && broker.epoch() == epoch
     };
+    // Ends the event if the agent gives up on the call.
+    let mut undecided = Undecided(audit, Some(event));
     let said = broker
         .approvals
         .ask_role(session, &wanted, reason, grants, holds)
         .await;
+    undecided.1 = None;
     let (decision, source) = match &said {
         Ok(Some((true, source))) => (AuditDecision::Approved, *source),
         Ok(Some((false, source))) => (AuditDecision::Denied, *source),

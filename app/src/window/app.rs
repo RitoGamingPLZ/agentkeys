@@ -475,7 +475,7 @@ impl App {
                         id: line(&r.id).into(),
                         name: line(&r.name).into(),
                         project: line(&r.project).into(),
-                        access: line(&model::access_summary(&r.grants)).into(),
+                        access: line(&model::role_access(r)).into(),
                         terminal: r.terminal,
                         connected: model::connected_line(&model::sessions_of(&o, &r.id), now)
                             .into(),

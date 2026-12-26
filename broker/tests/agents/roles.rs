@@ -199,6 +199,12 @@ async fn a_denied_or_cancelled_request_gives_nothing() {
         )
         .await;
     until("withdrawn", || w.broker.approvals.list().is_empty()).await;
+    let ended = || {
+        let events = w.broker.recent_activity(9).unwrap();
+        let mut events = events.iter().map(|a| &a.event);
+        events.any(|e| e.decision.is_none() && e.outcome.is_some())
+    };
+    until("noted as ended", ended).await;
     assert!(!w.broker.answer(id, Answer::Once).unwrap());
     assert!(!w.broker.answer(id, Answer::Always).unwrap());
     asking.abort();
@@ -505,4 +511,58 @@ async fn a_lock_wins_over_an_approval() {
         asking.await.unwrap();
         assert_eq!(w.broker.held(), (1, 0), "round {round}");
     }
+}
+
+#[tokio::test]
+async fn a_role_that_is_always_there_can_keep_the_terminal_off() {
+    let w = world().await;
+    let token = roles(&w);
+    let asks = grants(&[("github", Level::Ask, Level::Off)]);
+    w.broker.set_grants("shop/reader", asks).unwrap();
+    w.broker.set_role_terminal(DEPLOYER, false).unwrap();
+    let agent = terminal_agent(&w, &token).await;
+    for (also, terminal) in [(vec![], true), (vec!["deployer".to_string()], false)] {
+        w.broker.set_role_also("shop/reader", also).unwrap();
+        let args = json!({ "preset_name": "github.read", "method": "GET", "path": "/user" });
+        let mut stream = start_call(&agent, args).await;
+        let (id, kind) = question(&w).await;
+        assert_eq!(in_terminal(&kind), terminal, "{kind:?}");
+        w.broker.answer(id, Answer::Once).unwrap();
+        // Past the terminal's own question, to the result.
+        while stream.next().await["id"] != 1 {}
+    }
+}
+
+/// The 2026-07-28 protocol has no sessions: each request would be a new one,
+/// and what the person gave "for this session" would be lost. Refused, an
+/// agent opens a session with `initialize` as before.
+#[tokio::test]
+async fn a_protocol_without_sessions_is_refused() {
+    let w = world().await;
+    let token = roles(&w);
+    let version = "2026-07-28";
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientInfo": { "name": "new-agent", "version": "1" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    for method in ["server/discover", "tools/list"] {
+        let r = reqwest::Client::new()
+            .post(&w.url)
+            .bearer_auth(&token)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", version)
+            .header("mcp-method", method)
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method,
+                           "params": { "_meta": meta } }))
+            .send()
+            .await
+            .unwrap();
+        let text = r.text().await.unwrap();
+        assert!(
+            text.contains("error") && text.contains("2025-11-25"),
+            "{method}: {text}"
+        );
+    }
+    assert!(w.broker.sessions().is_empty());
 }
