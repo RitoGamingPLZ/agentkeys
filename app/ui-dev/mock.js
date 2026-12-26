@@ -1,7 +1,8 @@
 "use strict";
 /* A made-up backend, so that the screens in app/ui run in a browser. Never
  * shipped. The page's address picks what it starts with:
- *   ?s=new|locked|empty|filled|long   &q=call,terminal,cut,access,unlock,long */
+ *   ?s=new|locked|empty|filled|long   &q=call,terminal,cut,access,unlock,long,read,tiny
+ *   &outside=1 (settings changed outside)   &port=1 (port warning) */
 
 (() => {
   const params = new URLSearchParams(location.search);
@@ -18,6 +19,7 @@
     unlocked_until: null,
     paused: false,
     changed_outside: params.has("outside"),
+    port_warning: params.has("port"),
     autostart: true,
     secrets: [],
     roles: [],
@@ -41,10 +43,12 @@
       { id: "shop/reader", project: "shop", name: "reader", terminal: false, grants: { github: { read: "allow", write: "off" } } },
       { id: "blog/writer", project: "blog", name: "writer", terminal: true, grants: {} },
     ];
-    const event = (min, session, preset, summary, decision) =>
-      ({ id: min, created_at: later(-min * 60000), session, client: "claude-code 3.1.0", preset, action: "http", summary, decision, outcome: null });
+    const event = (min, session, preset, summary, decision, answered_in = null) =>
+      ({ id: min, created_at: later(-min * 60000), session, client: "claude-code 3.1.0", preset, action: "http", summary, decision, outcome: null, answered_in });
     db.events = [
-      event(2, "shop/builder", "github", "POST https://api.github.com/repos/me/shop/issues", "approved"),
+      event(2, "shop/builder", "github", "POST https://api.github.com/repos/me/shop/issues", "approved", "terminal"),
+      event(5, "shop/builder", "github", "POST https://api.github.com/repos/me/shop/pulls", "approved", "app"),
+      event(7, "shop/builder", "github", "DELETE https://api.github.com/repos/me/shop", "denied", "terminal"),
       event(9, "shop/builder", "cloudflare", "GET https://api.cloudflare.com/client/v4/zones", "windowed"),
       event(31, "shop/reader", "github", "GET https://api.github.com/repos/me/shop/pulls", "auto"),
       event(64, "blog/writer", "github", "DELETE https://api.github.com/repos/me/blog", "refused"),
@@ -63,11 +67,14 @@
       ...base, kind: "call", secret: "github",
       summary: "POST https://api.github.com/repos/me/shop/issues",
       data: JSON.stringify({ title: "Checkout fails for guests", body: "Steps:\n1. Add an item\n2. Pay as guest\n\n<img src=x onerror=alert(1)>", labels: ["bug"] }, null, 2),
-      data_cut: false, window_seconds: 900, expires_at: later(120000), in_terminal: false,
+      data_cut: false, window_seconds: 900, window_scope: "change", expires_at: later(120000), in_terminal: false,
     };
     return {
       call,
       terminal: { ...call, in_terminal: true },
+      read: { ...call, summary: "GET https://api.github.com/repos/me/shop/issues?state=open", window_scope: "read",
+        data: Array.from({ length: 14 }, (_, i) => `label-${i}`).join("\n") },
+      tiny: { ...call, data: null },
       cut: { ...call, data: `{"rows":[${'{"id":1,"note":"text"},'.repeat(200)}`, data_cut: true },
       long: {
         ...call, role: `${LONG}/${LONG}`, client: LONG, secret: LONG, data: LONG.repeat(12), data_cut: true, in_terminal: true,
@@ -79,7 +86,15 @@
   }
   for (const kind of (params.get("q") ?? "").split(",").filter(Boolean)) db.pending.push(question(kind));
 
-  const emit = () => setTimeout(() => listeners.forEach((fn) => fn({})), 0);
+  /** Calls and events on their way; the checks wait for none. */
+  let busy = 0;
+  const emit = () => {
+    busy++;
+    setTimeout(() => {
+      busy--;
+      listeners.forEach((fn) => fn({}));
+    }, 0);
+  };
   const copy = (x) => JSON.parse(JSON.stringify(x));
   const open = () => {
     if (db.vault !== "unlocked") throw "Unlock agentkeys first";
@@ -98,7 +113,14 @@
     }
   };
   const newToken = () => "ak_" + Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, "0")).join("");
-  const lengthOk = (p) => ([...p].length >= 10 ? p : fail("Use at least 10 characters"));
+  const strong = (p) => {
+    if ([...p].length < 10) fail("Use at least 10 characters");
+    if (/^(.)\1*$/.test(p) || ["passwordpassword", "1234567890"].includes(p)) fail("This password is too easy to guess. Choose another one.");
+    return p;
+  };
+  const RANK = { unlock: 0, call: 1, access: 2 };
+  /** The core's order: unlock, calls, access; oldest first. */
+  const inOrder = (list) => [...list].sort((a, b) => RANK[a.kind] - RANK[b.kind] || a.id - b.id);
 
   const commands = {
     overview: () => {
@@ -112,13 +134,14 @@
         version: "0.2.0",
         vault: db.vault, unlocked_until: unlocked ? db.unlocked_until : null, unlock_minutes: db.unlock_minutes,
         secrets: unlocked ? db.secrets : [], roles: unlocked ? db.roles : [],
-        pending: unlocked ? db.pending : db.pending.filter((q) => q.kind !== "call"),
+        port_warning: db.port_warning,
+        pending: inOrder(unlocked ? db.pending : db.pending.filter((q) => q.kind !== "call")),
       };
     },
     activity: () => (open(), db.events),
     create_vault: ({ password }) => {
       if (db.vault !== "new") fail("There is a password already");
-      db.password = lengthOk(password);
+      db.password = strong(password);
       unlockNow();
     },
     unlock: ({ password }) => {
@@ -132,7 +155,7 @@
     change_password: ({ current, new: next }) => {
       open();
       if (current !== db.password) fail("Wrong password");
-      db.password = lengthOk(next);
+      db.password = strong(next);
     },
     set_unlock_minutes: ({ minutes }) => {
       open();
@@ -198,6 +221,10 @@
     accept_outside_change: () => {
       open();
       db.changed_outside = false;
+      return db.roles.map((r) => r.id);
+    },
+    dismiss_port_warning: () => {
+      db.port_warning = false;
     },
     retry: () => {},
     show_main: () => {},
@@ -206,7 +233,8 @@
 
   window.__TAURI__ = {
     core: {
-      invoke: (name, args = {}) => new Promise((done, failed) => setTimeout(() => {
+      invoke: (name, args = {}) => new Promise((done, failed) => busy++ >= 0 && setTimeout(() => {
+        busy--;
         db.calls.push(name);
         try {
           const result = commands[name] ? commands[name](copy(args)) : fail(`No command ${name}`);
@@ -227,6 +255,9 @@
   window.__mock = {
     db,
     emit,
+    get busy() {
+      return busy;
+    },
     ask: (kind) => {
       db.pending.push(question(kind));
       emit();

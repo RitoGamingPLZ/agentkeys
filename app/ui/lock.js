@@ -19,11 +19,12 @@ function showLock(state) {
   const waiting = document.getElementById("waiting");
   if (waiting) {
     const n = state.pending.filter((q) => q.kind === "unlock").length;
-    waiting.textContent = n ? "An agent is waiting for you to unlock." : "";
+    setText(waiting, n ? "An agent is waiting for you to unlock." : "");
   }
 }
 
 function hideLock() {
+  if (lockShown === null) return;
   lockShown = null;
   lockBox.hidden = true;
   lockBox.replaceChildren();
@@ -67,16 +68,22 @@ function createCard() {
   const first = passwordInput("new-password");
   const second = passwordInput("new-password");
   card("Create your password",
-    h("p", { className: "dim" }, "It protects your stored keys. It cannot be recovered, so keep it safe."),
+    h("p", { className: "dim" }, "It protects your keys on this computer. Nobody can recover it, so keep it safe."),
     lockForm("Create password", "Creating...", [
-      h("label", {}, "Password ", h("span", { className: "dim" }, "At least 10 characters"), first),
+      h("label", {}, "Password ", h("span", { className: "dim" }, "At least 10 characters, not a common one"), first),
       h("label", {}, "Type it again", second),
     ], async () => {
       const [password, again] = [first.value, second.value];
       if ([...password].length < 10) throw "Use at least 10 characters.";
       if (password !== again) throw "The two passwords are not the same.";
       first.value = second.value = "";
-      await invoke("create_vault", { password });
+      try {
+        // The core says why a password is too weak.
+        await invoke("create_vault", { password });
+      } catch (e) {
+        first.focus();
+        throw e;
+      }
     }));
   first.focus();
 }

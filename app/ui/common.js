@@ -67,7 +67,7 @@ function sentData(q) {
     h("h3", {}, "Data being sent"),
     // Above the data, where it is seen without scrolling.
     q.data_cut && h("p", { className: "cut" }, icon("warn"), "Only the first part is shown here. All of it is sent."),
-    agentText(q.data, { className: "data", tabIndex: 0, "aria-label": "Data being sent" }),
+    agentText(q.data, { className: "data" }),
   ];
 }
 
@@ -82,12 +82,15 @@ function countdown(el, expiresAt, what) {
 }
 
 /** A row of answers. The allow buttons work only after a moment, so that a
- *  click or key meant for something else cannot approve a call. `arm()`
- *  starts that wait again. */
+ *  click or key meant for something else cannot approve a call, and only when
+ *  the whole question was on screen (`seen()`, see scrollBox). `arm()` starts
+ *  the wait again. */
 const ANSWER_DELAY = 900;
 function answers(q, onDone) {
   let timer = 0;
   let sent = false;
+  let ready = false;
+  let shownAll = false;
   const send = async (answer) => {
     sent = true;
     row.querySelectorAll("button").forEach((b) => (b.disabled = true));
@@ -97,22 +100,71 @@ function answers(q, onDone) {
   const yes = (label, answer, className) =>
     h("button", { type: "button", className, disabled: true, "data-answer": answer, onclick: () => send(answer) }, label);
   const allow = [];
-  if (q.window_seconds) allow.push(yes(`Allow for ${Math.round(q.window_seconds / 60)} min`, "window", ""));
+  const minutes = Math.round(q.window_seconds / 60);
+  if (q.window_seconds) allow.push(yes(`Allow for ${minutes} min`, "window", ""));
   allow.push(yes("Allow once", "once", "primary"));
+  const covers = { read: "reading with ", change: "changing with " }[q.window_scope] ?? "";
   const row = h(
     "div",
     { className: "row answers" },
     h("button", { type: "button", "data-answer": "deny", onclick: () => send("deny") }, "Deny"),
     h("span", { className: "grow" }),
     ...allow,
+    q.window_seconds && h("p", { className: "dim scope" }, `${minutes} min covers ${covers}${q.secret}, in this agent session only.`),
   );
+  const set = () => allow.forEach((b) => (b.disabled = sent || !ready || !shownAll));
   row.arm = () => {
     clearTimeout(timer);
-    allow.forEach((b) => (b.disabled = true));
-    timer = setTimeout(() => allow.forEach((b) => (b.disabled = sent)), ANSWER_DELAY);
+    ready = false;
+    set();
+    timer = setTimeout(() => {
+      ready = true;
+      set();
+    }, ANSWER_DELAY);
+  };
+  row.seen = (all) => {
+    shownAll = all;
+    set();
   };
   row.arm();
   return row;
+}
+
+/** A part that scrolls, with a hint while there is more below. With `row`
+ *  (the answers), its allow buttons stay off until the end was on screen.
+ *  Whenever the size of anything changes, it has to be seen again. */
+function scrollBox(content, { row, label, className = "" }) {
+  const inner = h("div", { className: "scroll-inner" }, ...content);
+  const scroller = h("div", { className: `scroll ${className}`, tabIndex: 0, role: "group", "aria-label": label }, inner);
+  const hint = h("p", { className: "more-below", role: "status", hidden: true });
+  let size = "";
+  let seen = false;
+  const check = () => {
+    const now = `${scroller.scrollHeight} ${scroller.clientHeight} ${scroller.clientWidth}`;
+    if (now !== size) {
+      size = now;
+      seen = false;
+    }
+    // Not on screen at all counts as not seen.
+    const shown = scroller.clientHeight > 0;
+    const end = shown && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2;
+    seen ||= end;
+    hint.toggleAttribute("hidden", end || !shown);
+    setText(hint, row && !seen ? "More below. Scroll to the end to allow." : "More below");
+    row?.seen(seen);
+  };
+  scroller.addEventListener("scroll", check);
+  const watch = new ResizeObserver(check);
+  watch.observe(scroller);
+  watch.observe(inner);
+  const box = h("div", { className: "scrollbox" }, scroller, hint);
+  box.done = () => watch.disconnect();
+  return box;
+}
+
+/** Writes only what is new. */
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
 }
 
 /** A click that brings the window forward must not approve anything. */
