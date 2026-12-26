@@ -64,12 +64,13 @@ def question(kind="call", qid=1, **changes):
 
 
 class Core:
-    def __init__(self, program, args=(), env=None, open_window=True):
+    def __init__(self, program, args=(), env=None, open_window=True, stderr=None):
         self.pending = []
         self.got = queue.Queue()
         self.sent = []
         self.proc = subprocess.Popen(
-            [program, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={**os.environ, **(env or {})}
+            [program, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={**os.environ, **(env or {})},
+            stderr=stderr,
         )
         self.lock = threading.Lock()
         self.send({"event": "hello"})

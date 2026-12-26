@@ -65,6 +65,9 @@ export component Ask inherits Window {
     }
 
     keys := FocusScope {
+        // On the layer surface a click anywhere brings the keyboard: it must not
+        // take it from the password field.
+        focus-on-click: !(root.bare && root.kind == "unlock");
         key-pressed(e) => { return box.key(e.text) ? accept : reject; }
 
         VerticalLayout {
@@ -145,7 +148,7 @@ export component Ask inherits Window {
                     init => { pw.focus(); }
                     Words { text: "agentkeys is locked and an agent is waiting. If it needs your OK, you are asked next."; }
                     Words { text: "Password"; font-weight: 600; }
-                    if root.bare: Small { text: "Click the field first. Until then, what you type goes where it went before."; }
+                    if root.bare: Small { text: "Click this window to type, Esc to give the keyboard back. Until you click, your typing goes where it went before."; }
                     pw := LineEdit {
                         input-type: password;
                         accessible-label: "Password";

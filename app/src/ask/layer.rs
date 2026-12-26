@@ -34,7 +34,7 @@ use sctk::seat::{Capability, SeatHandler, SeatState};
 use sctk::shell::WaylandSurface;
 use sctk::shell::wlr_layer::{
     KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
-    LayerSurfaceConfigure, SurfaceKind,
+    LayerSurfaceConfigure,
 };
 use sctk::shm::slot::SlotPool;
 use sctk::shm::{Shm, ShmHandler};
@@ -71,9 +71,29 @@ struct Shared {
     /// The person pressed into the window since `typing` began.
     clicked: Cell<bool>,
     cursor: Cell<Option<CursorIcon>>,
-    /// Told when a new window has been drawn on screen.
-    shown: RefCell<Option<Box<dyn Fn()>>>,
+    /// Told what the screen has to know.
+    notes: RefCell<Option<Notes>>,
     clipboard: RefCell<Option<smithay_clipboard::Clipboard>>,
+}
+
+/// What the screen is told, from the event loop.
+pub enum Note {
+    /// A new window has been drawn on screen.
+    Shown,
+    /// The window is this high.
+    Height(f32),
+    /// The keyboard came.
+    Keyboard,
+}
+
+type Notes = Box<dyn Fn(Note)>;
+
+impl Shared {
+    fn tell(&self, note: Note) {
+        if let Some(f) = self.notes.borrow().as_ref() {
+            f(note);
+        }
+    }
 }
 
 thread_local! {
@@ -99,34 +119,23 @@ pub fn release_keyboard() {
     shared().clicked.set(false);
 }
 
-/// `f` runs each time a new window is on screen, from the event loop.
-pub fn on_shown(f: impl Fn() + 'static) {
-    *shared().shown.borrow_mut() = Some(Box::new(f));
+/// `f` is told of each [`Note`].
+pub fn on_note(f: impl Fn(Note) + 'static) {
+    *shared().notes.borrow_mut() = Some(Box::new(f));
 }
 
 /// What the compositor is asked for. Nothing until the person pressed into a
 /// window that takes text: a key meant for another program never arrives.
-/// Then the keyboard is taken (`Exclusive`) until it is there, and from then
-/// on the compositor may move it away (`OnDemand`, from version 4). Older
-/// compositors keep it until the question changes or Esc.
-fn interactivity(
-    typing: bool,
-    clicked: bool,
-    focused: bool,
-    version: u32,
-) -> KeyboardInteractivity {
-    match (typing && clicked, focused && version >= 4) {
-        (false, _) => KeyboardInteractivity::None,
-        (true, false) => KeyboardInteractivity::Exclusive,
-        (true, true) => KeyboardInteractivity::OnDemand,
-    }
-}
-
-/// The version of the layer shell the surface is of.
-fn version(layer: &LayerSurface) -> u32 {
-    match layer.kind() {
-        SurfaceKind::Wlr(wlr) => wlr.version(),
-        _ => 0,
+/// Then `Exclusive`, until the question changes, Esc or the close button.
+/// `OnDemand` would be kinder but cannot be relied on: it takes a second press
+/// to get the keyboard (the password would be typed elsewhere in between),
+/// Sway 1.10 drops the keyboard on a change to it, and Sway 1.7 treats it as
+/// `Exclusive`.
+fn interactivity(typing: bool, clicked: bool) -> KeyboardInteractivity {
+    if typing && clicked {
+        KeyboardInteractivity::Exclusive
+    } else {
+        KeyboardInteractivity::None
     }
 }
 
@@ -462,6 +471,8 @@ impl TargetPixel for Xrgb {
 struct Surface {
     layer: LayerSurface,
     fraction: Option<(WpFractionalScaleV1, WpViewport)>,
+    /// The screen it is on, once the compositor has said.
+    output: Option<wl_output::WlOutput>,
     /// In the compositor's units.
     height: u32,
     scale: f32,
@@ -546,6 +557,7 @@ impl State {
         self.surface = Some(Surface {
             layer,
             fraction,
+            output: None,
             height: HEIGHT,
             scale: 1.0,
             configured: false,
@@ -577,12 +589,7 @@ impl State {
             self.open();
         }
         if let Some(s) = &mut self.surface {
-            let want = interactivity(
-                self.shared.typing.get(),
-                self.shared.clicked.get(),
-                self.focused,
-                version(&s.layer),
-            );
+            let want = interactivity(self.shared.typing.get(), self.shared.clicked.get());
             if s.configured && want != s.interactivity {
                 s.interactivity = want;
                 s.layer.set_keyboard_interactivity(want);
@@ -663,6 +670,7 @@ impl State {
         adapter.event(WindowEvent::ScaleFactorChanged {
             scale_factor: s.scale,
         });
+        self.shared.tell(Note::Height(s.height as f32));
         adapter.event(WindowEvent::Resized {
             size: LogicalSize::new(WIDTH as f32, s.height as f32),
         });
@@ -717,12 +725,24 @@ impl State {
             return self.send(WindowEvent::KeyPressRepeated { text });
         }
         if text == SharedString::from(Key::Escape) {
-            // Gives the keyboard back where the compositor cannot.
+            // Gives the keyboard back.
             self.shared.clicked.set(false);
         }
         self.down.retain(|d| d.0 != event.raw_code);
         self.down.push((event.raw_code, text.clone()));
         self.send(WindowEvent::KeyPressed { text });
+    }
+
+    fn focus(&mut self) {
+        if !std::mem::replace(&mut self.focused, true) {
+            self.send(WindowEvent::WindowActiveChanged(true));
+            self.shared.tell(Note::Keyboard);
+            if self.control {
+                self.send(WindowEvent::KeyPressed {
+                    text: Key::Control.into(),
+                });
+            }
+        }
     }
 
     /// The keyboard is gone: nothing stays held.
@@ -784,11 +804,8 @@ impl CompositorHandler for State {
         }
         let Some(s) = &mut self.surface else { return };
         s.pending = false;
-        if s.drawn
-            && !std::mem::replace(&mut s.told_shown, true)
-            && let Some(f) = self.shared.shown.borrow().as_ref()
-        {
-            f();
+        if s.drawn && !std::mem::replace(&mut s.told_shown, true) {
+            self.shared.tell(Note::Shown);
         }
     }
 
@@ -801,6 +818,9 @@ impl CompositorHandler for State {
     ) {
         if !self.mine(surface) {
             return;
+        }
+        if let Some(s) = &mut self.surface {
+            s.output = Some(output.clone());
         }
         let Some((_, screen)) = self.outputs.info(output).and_then(|i| i.logical_size) else {
             return;
@@ -934,8 +954,7 @@ impl KeyboardHandler for State {
     ) {
         // Keys held on arrival are not passed on.
         if self.mine(surface) {
-            self.focused = true;
-            self.send(WindowEvent::WindowActiveChanged(true));
+            self.focus();
         }
     }
 
@@ -958,6 +977,9 @@ impl KeyboardHandler for State {
         _: u32,
         event: KeyEvent,
     ) {
+        // A key arrives only with the focus. The toolkit leaves out an
+        // `enter` that comes before the keymap.
+        self.focus();
         self.key(&event, false);
     }
 
@@ -996,7 +1018,19 @@ impl KeyboardHandler for State {
         _: RawModifiers,
         _: u32,
     ) {
-        self.control = modifiers.ctrl;
+        if std::mem::replace(&mut self.control, modifiers.ctrl) == modifiers.ctrl
+            || !(self.focused && self.shared.clicked.get())
+        {
+            return;
+        }
+        // Slint goes by the key, which a keyboard need not send (sticky
+        // keys, a virtual keyboard).
+        let text = Key::Control.into();
+        self.send(if modifiers.ctrl {
+            WindowEvent::KeyPressed { text }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
     }
 }
 
@@ -1162,7 +1196,22 @@ impl OutputHandler for State {
     }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    /// Sway from 1.9 does not close a layer surface whose screen goes: make
+    /// it anew on another.
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        if self
+            .surface
+            .as_ref()
+            .is_some_and(|s| s.output.as_ref() == Some(&output))
+        {
+            self.close();
+        }
+    }
 }
 
 impl ShmHandler for State {
@@ -1194,21 +1243,15 @@ sctk::reexports::client::delegate_noop!(State: ignore WpViewport);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use KeyboardInteractivity::{Exclusive, OnDemand};
+    use KeyboardInteractivity::Exclusive;
 
     #[test]
     fn the_keyboard_is_asked_for_only_after_a_click_into_a_field() {
         let none = KeyboardInteractivity::None;
-        for version in 1..=5 {
-            for focused in [false, true] {
-                assert_eq!(interactivity(false, false, focused, version), none);
-                assert_eq!(interactivity(false, true, focused, version), none);
-                assert_eq!(interactivity(true, false, focused, version), none);
-            }
-        }
-        assert_eq!(interactivity(true, true, false, 4), Exclusive);
-        assert_eq!(interactivity(true, true, true, 4), OnDemand);
-        assert_eq!(interactivity(true, true, true, 3), Exclusive);
+        assert_eq!(interactivity(false, false), none);
+        assert_eq!(interactivity(false, true), none);
+        assert_eq!(interactivity(true, false), none);
+        assert_eq!(interactivity(true, true), Exclusive);
     }
 
     #[test]

@@ -345,8 +345,22 @@ fn bare(ui: &Ask) {
     ui.on_dismiss(|| {
         let _ = slint::quit_event_loop();
     });
-    // A click that was already on its way when it appeared must not approve.
-    layer::on_shown(|| with(|app, ui| app.arm(&ui)));
+    let weak = ui.as_weak();
+    layer::on_note(move |note| match note {
+        // A click that was already on its way when it appeared must not
+        // approve.
+        layer::Note::Shown => with(|app, ui| app.arm(&ui)),
+        layer::Note::Height(height) => {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_window_height(height);
+            }
+        }
+        layer::Note::Keyboard => {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_focus_password();
+            }
+        }
+    });
     let weak = ui.as_weak();
     theme::watch(
         move |dark| {
