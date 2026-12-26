@@ -22,6 +22,9 @@ permissions:
   contents: read
 
 env:
+  # A slow or broken download is tried again before it fails a job.
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
   VERSION: 0.1.${{ github.run_number }}
 
 jobs:
@@ -40,6 +43,7 @@ jobs:
           # The oldest runner: the Linux files need this glibc or newer.
           - os: ubuntu-22.04
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -49,7 +53,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          toolchain: stable
+          toolchain: 1.101.0 # as in rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
@@ -57,7 +61,7 @@ jobs:
       - name: Linux deps
         if: runner.os == 'Linux'
         run: >-
-          sudo apt-get update && sudo apt-get install -y
+          sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y
           libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
           libxdo-dev libssl-dev libdbus-1-dev pkg-config patchelf file libxkbcommon-x11-0
           xvfb xauth dbus dbus-x11 gnome-keyring libfuse2
@@ -144,7 +148,7 @@ jobs:
           (cd dist && sha256sum agentkeys-* >SHA256SUMS)
           python -m http.server 8765 --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
           server=$!
-          sleep 3
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8765/SHA256SUMS
           AGENTKEYS_DOWNLOAD_URL=http://127.0.0.1:8765 powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1
           AGENTKEYS_DOWNLOAD_URL=http://127.0.0.1:8765 AGENTKEYS_INSTALL_DIR="$RUNNER_TEMP/cli-inst" powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1 -Cli
           kill $server
@@ -192,6 +196,7 @@ jobs:
   publish:
     needs: [checks, build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
       latest: ${{ steps.release.outputs.latest }}
     permissions:
@@ -234,8 +239,10 @@ jobs:
       - name: Publish the release
         id: release
         run: |
-          # A release run again replaces its own unfinished draft only.
-          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+          # A release run again replaces its own unfinished draft only, and
+          # leaves a published one as it is.
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null) || draft=none
+          if [ "$draft" = true ]; then
             gh release delete "$TAG" --yes
           fi
           # A run repeated late must not become "latest" over a newer one.
@@ -244,14 +251,25 @@ jobs:
           latest=true
           [ "$newest" = "$TAG" ] || latest=false
           echo "latest=$latest" >>"$GITHUB_OUTPUT"
+          if [ "$draft" = false ]; then
+            echo "$TAG is out already"
+            # The cask and the manifest must name the files that are out.
+            gh release download "$TAG" -p SHA256SUMS -D dist --clobber
+            exit 0
+          fi
           previous=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' |
             grep '^app-v' | grep -vx "$TAG" | sort -V | tail -n 1) || true
           sh packaging/agentkeys/release-notes.sh "$VERSION" dist/SHA256SUMS \
             "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$previous" >notes.md
           cat notes.md >>"$GITHUB_STEP_SUMMARY"
           # A draft until every file is there, so "latest" is never half full.
-          gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" \
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" \
             --title "agentkeys $VERSION" --notes-file notes.md
+          for attempt in 1 2 3; do
+            gh release upload "$TAG" dist/* --clobber && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 10
+          done
           gh release edit "$TAG" --draft=false --latest="$latest"
       # For winget, which is sent by hand or by the job below. The release is
       # out already, so a failure here does not fail the run.
@@ -278,6 +296,8 @@ jobs:
             git reset --hard FETCH_HEAD
             sh packaging/agentkeys/render.sh "$VERSION" dist/SHA256SUMS "$GITHUB_REPOSITORY"
             git add Casks/agentkeys.rb bucket/agentkeys.json
+            # Done by an earlier try of this run.
+            ! git diff --cached --quiet || exit 0
             git commit -m "chore: agentkeys $VERSION cask and Scoop manifest [skip ci]"
             git push "$remote" HEAD:main && exit 0
             echo "push refused, attempt $attempt"
