@@ -1,13 +1,13 @@
 {
-    "version": "0.1.6",
+    "version": "0.1.7",
     "description": "Decide which AI agent may use which of your API keys",
     "homepage": "https://github.com/RitoGamingPLZ/agentkeys",
     "license": "GPL-3.0-only",
     "notes": "agentkeys is not signed yet. It needs the WebView2 runtime, which Windows 11 has.",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/RitoGamingPLZ/agentkeys/releases/download/app-v0.1.6/agentkeys-windows-x64-portable.zip",
-            "hash": "e58f9d1728ad9929acf980bb32103439ac6ea8e90cb7a36c3d100770987cff16"
+            "url": "https://github.com/RitoGamingPLZ/agentkeys/releases/download/app-v0.1.7/agentkeys-windows-x64-portable.zip",
+            "hash": "17b59e60f1c22deecbf1c0b638866ee6e3d453dfc920f41b812ca39ffb3e7a90"
         }
     },
     "bin": "agentkeys.exe",
