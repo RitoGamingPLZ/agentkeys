@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod guard;
 mod windows;
 
 use agentkeys_broker::keychain::AppKeychain;
@@ -26,6 +27,8 @@ const CHANGED: &str = "changed";
 struct App {
     /// `None` until the data and the credential store could be opened.
     broker: RwLock<Option<Arc<Broker>>>,
+    /// Held while the data is being opened.
+    opening: Mutex<()>,
     /// Why there is no broker, or why agents cannot connect.
     problem: Mutex<Option<String>>,
     pause_item: Mutex<Option<CheckMenuItem<Wry>>>,
@@ -43,6 +46,7 @@ impl App {
 }
 
 fn main() {
+    guard::scrub_environment();
     tauri::Builder::default()
         // First, so that a second start ends before it does anything.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -75,6 +79,7 @@ fn main() {
             commands::set_unlock_minutes,
             commands::reset_vault,
             commands::set_role_terminal,
+            commands::dismiss_port_warning,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -84,7 +89,10 @@ fn main() {
             // Off the main thread: a locked credential store waits for the
             // person to unlock it.
             std::thread::spawn(move || start(&handle));
-            if !std::env::args().any(|a| a == HIDDEN) {
+            if let Some(why) = guard::blocked() {
+                let _ = app.tray_by_id("tray").map(|t| t.set_tooltip(Some(why)));
+                guard::tell(why);
+            } else if !std::env::args().any(|a| a == HIDDEN) {
                 windows::open_main(app.handle());
             }
             Ok(())
@@ -105,22 +113,17 @@ fn main() {
 /// Open the data and serve agents. Does nothing if that already happened.
 fn start(app: &AppHandle) {
     let state = app.state::<App>();
-    let mut slot = state.broker.write().unwrap();
-    if slot.is_some() {
-        return;
-    }
-    let opened = data_dir()
-        .ok_or_else(|| "this account has no home folder".to_string())
-        .and_then(|dir| {
-            let first_start = !dir.exists();
-            let kc = AppKeychain::open().map_err(|e| e.to_string())?;
-            let broker = Broker::open(&dir, Arc::new(kc)).map_err(|e| e.to_string())?;
-            Ok((Arc::new(broker), first_start))
-        });
+    let mut first_start = false;
+    let opened = fill(&state.broker, &state.opening, || {
+        let dir = data_dir().ok_or_else(|| "this account has no home folder".to_string())?;
+        first_start = !dir.exists();
+        let kc = AppKeychain::open().map_err(|e| e.to_string())?;
+        let broker = Broker::open(&dir, Arc::new(kc)).map_err(|e| e.to_string())?;
+        Ok(Arc::new(broker))
+    });
     match opened {
-        Ok((broker, first_start)) => {
-            *slot = Some(broker.clone());
-            drop(slot);
+        None => return,
+        Some(Ok(broker)) => {
             *state.problem.lock().unwrap() = None;
             // On from the start; the person can turn it off in Settings.
             if first_start && !cfg!(debug_assertions) {
@@ -131,18 +134,40 @@ fn start(app: &AppHandle) {
             tauri::async_runtime::spawn(broker.clone().watch_expiry());
             tauri::async_runtime::spawn(windows::follow_questions(app.clone(), broker));
         }
-        Err(e) => {
-            drop(slot);
-            *state.problem.lock().unwrap() = Some(e);
-        }
+        Some(Err(e)) => *state.problem.lock().unwrap() = Some(e),
     }
     let _ = app.emit(CHANGED, ());
+}
+
+/// Put what `open` makes into `slot`, unless it is filled already (`None`).
+/// The slot is not locked while `open` runs: a credential store waits for
+/// the person, and the tray and the windows read the slot meanwhile.
+fn fill<T: Clone>(
+    slot: &RwLock<Option<T>>,
+    opening: &Mutex<()>,
+    open: impl FnOnce() -> Result<T, String>,
+) -> Option<Result<T, String>> {
+    let _opening = opening.lock().unwrap();
+    if slot.read().unwrap().is_some() {
+        return None;
+    }
+    let opened = open();
+    if let Ok(value) = &opened {
+        *slot.write().unwrap() = Some(value.clone());
+    }
+    Some(opened)
+}
+
+/// A copy of what is in `item`, which is not locked afterwards: a menu item
+/// waits for the main thread, and the main thread may want the lock.
+fn held<T: Clone>(item: &Mutex<Option<T>>) -> Option<T> {
+    item.lock().unwrap().clone()
 }
 
 /// Serve agents. A port that is taken is tried again until it is free.
 async fn serve(app: AppHandle, broker: Arc<Broker>) {
     loop {
-        let ended = match tokio::net::TcpListener::bind(("127.0.0.1", server::DEFAULT_PORT)).await {
+        let ended = match server::bind(&broker, server::DEFAULT_PORT).await {
             Ok(listener) => {
                 set_problem(&app, None);
                 server::serve(broker.clone(), listener).await
@@ -235,11 +260,11 @@ fn sync_tray(app: &AppHandle) {
     let state = app.state::<App>();
     let Ok(broker) = state.broker() else { return };
     let paused = broker.paused();
-    if let Some(item) = state.pause_item.lock().unwrap().as_ref() {
+    if let Some(item) = held(&state.pause_item) {
         let _ = item.set_checked(paused);
     }
     let vault = broker.vault_state();
-    if let Some(item) = state.lock_item.lock().unwrap().as_ref() {
+    if let Some(item) = held(&state.lock_item) {
         let _ = item.set_enabled(vault == VaultState::Unlocked);
     }
     let waiting = broker.approvals.list().len();
@@ -251,7 +276,34 @@ fn sync_tray(app: &AppHandle) {
         (false, false, 0) => "agentkeys".to_string(),
         (false, false, n) => format!("agentkeys: {n} waiting for you"),
     };
+    let tip = guard::blocked().map_or(tip, str::to_string);
     if let Some(tray) = app.tray_by_id("tray") {
         let _ = tray.set_tooltip(Some(tip));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_data_is_opened_without_holding_up_its_readers() {
+        let (slot, opening) = (RwLock::new(None), Mutex::new(()));
+        let opened = fill(&slot, &opening, || {
+            let seen = slot.try_read().expect("readers are not held up");
+            assert!(seen.is_none());
+            Ok(1)
+        });
+        assert_eq!(opened, Some(Ok(1)));
+        assert_eq!(fill(&slot, &opening, || Ok(2)), None);
+        assert_eq!(*slot.read().unwrap(), Some(1));
+    }
+
+    #[test]
+    fn a_menu_item_is_used_without_its_lock() {
+        let item = Mutex::new(Some("pause"));
+        let copy = held(&item);
+        assert!(item.try_lock().is_ok());
+        assert_eq!(copy, Some("pause"));
     }
 }

@@ -14,7 +14,7 @@ pub mod keychain;
 pub mod server;
 pub mod vault;
 
-pub use approvals::{Answer, Approvals, Pending, PendingKind};
+pub use approvals::{Answer, Approvals, Pending, PendingKind, Scope, Source};
 pub use book::{Book, Grant, Level, Role, SecretEntry, SendAs};
-pub use broker::{Broker, UNLOCK_MINUTES};
+pub use broker::{Activity, Broker, UNLOCK_MINUTES};
 pub use vault::{Kdf, VaultState};

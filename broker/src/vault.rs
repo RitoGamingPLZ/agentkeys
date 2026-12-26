@@ -27,6 +27,8 @@ use zeroize::{Zeroize, Zeroizing};
 const RECORD: &str = "vault/key";
 /// What the wrapped key is bound to.
 const RECORD_AAD: &[u8] = b"agentkeys vault v1";
+/// What the vault key of before is bound to, sealed under the new one.
+const OLD_AAD: &[u8] = b"agentkeys old key v1";
 /// The entry that holds the tag over the settings file.
 const SIGNATURE: &str = "vault/settings";
 /// Entries whose values are encrypted.
@@ -41,6 +43,42 @@ pub const MAX_VALUE_BYTES: usize = 8192;
 const MAX_PARTS: usize = 16;
 /// The fewest characters a password may have.
 pub const MIN_PASSWORD: usize = 10;
+/// Passwords long enough and still among the first anyone tries.
+const COMMON: [&str; 24] = [
+    "1q2w3e4r5t",
+    "1q2w3e4r5t6y",
+    "1qaz2wsx3edc",
+    "abc1234567",
+    "asdfghjkl;",
+    "football123",
+    "iloveyou12",
+    "iloveyou123",
+    "letmein123",
+    "password01",
+    "password10",
+    "password11",
+    "password12",
+    "password123",
+    "password1234",
+    "password12345",
+    "passw0rd123",
+    "p@ssw0rd123",
+    "q1w2e3r4t5",
+    "qwerty1234",
+    "qwerty12345",
+    "qwertyuiop123",
+    "sunshine123",
+    "welcome123",
+];
+/// A password that is a piece of one of these is a walk over the keys.
+const WALKS: [&str; 6] = [
+    "abcdefghijklmnopqrstuvwxyz",
+    "01234567890123456789",
+    "qwertyuiopasdfghjklzxcvbnm",
+    "qwertyuiop",
+    "asdfghjkl",
+    "1234567890qwertyuiop",
+];
 
 pub const WRONG_PASSWORD: &str = "Wrong password";
 
@@ -82,15 +120,35 @@ struct Record {
     salt: String,
     nonce: String,
     key: String,
+    /// While a password change is not finished: the vault key of before,
+    /// sealed under the new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_key: Option<String>,
 }
 
 type Key = Zeroizing<[u8; 32]>;
+
+/// The vault key, and the one before it while some values may still be
+/// sealed under that.
+struct Keys {
+    key: Key,
+    old: Option<Key>,
+}
+
+/// What the store holds under the name of a value.
+enum Stored {
+    Missing,
+    Damaged,
+    Sealed(Vec<u8>),
+}
 
 /// The unlocked vault. It ends at whichever deadline comes first: the wall
 /// clock also counts the time the computer slept, the monotonic clock does
 /// not move when someone turns the clock back.
 struct Open {
-    key: Key,
+    keys: Keys,
     since_wall: DateTime<Utc>,
     since_mono: Instant,
     lasts: Duration,
@@ -127,7 +185,7 @@ impl Vault {
     pub fn state(&self) -> VaultState {
         if !self.exists.load(Ordering::SeqCst) {
             VaultState::New
-        } else if self.key().is_ok() {
+        } else if self.keys().is_ok() {
             VaultState::Unlocked
         } else {
             VaultState::Locked
@@ -156,9 +214,9 @@ impl Vault {
         check_password(password)?;
         let mut key = Key::default();
         random(&mut *key)?;
-        self.write_record(password, &key)?;
+        self.write_record(password, &key, None)?;
         self.exists.store(true, Ordering::SeqCst);
-        self.hold(key, lasts);
+        self.hold(Keys { key, old: None }, lasts);
         Ok(())
     }
 
@@ -171,17 +229,22 @@ impl Vault {
         settings: &[u8],
         judge: impl FnOnce(bool),
     ) -> Result<()> {
-        let key = self.read_record(password)?;
+        let keys = self.read_record(password)?;
         let signed = self.inner.get(SIGNATURE)?;
-        judge(signed.is_some_and(|s| s.expose() == tag(&key, settings)));
-        self.hold(key, lasts);
+        judge(signed.is_some_and(|s| {
+            [Some(&keys.key), keys.old.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|key| s.expose() == tag(key, settings))
+        }));
+        self.hold(keys, lasts);
         Ok(())
     }
 
     /// The tag over the settings file, made with a key only the password
     /// leads to. Kept with [`Vault::keep_signature`] once the file is saved.
     pub fn sign(&self, settings: &[u8]) -> Result<String> {
-        Ok(tag(&self.key()?, settings))
+        Ok(tag(&self.keys()?.key, settings))
     }
 
     pub fn keep_signature(&self, tag: String) -> Result<()> {
@@ -193,11 +256,66 @@ impl Vault {
         Ok(self.inner.get(name)?.is_some())
     }
 
-    /// Wrap the same vault key under a new password. No value changes.
-    pub fn change_password(&self, current: &Secret, new: &Secret) -> Result<()> {
+    /// A new password, and a new vault key for every value in `names`: the
+    /// old password and whatever was learned with it open nothing that is
+    /// stored from now on. `settings` are signed with the new key.
+    ///
+    /// The one write of the record makes the change. Before it the old
+    /// password works; after it the new one does, and the record still
+    /// holds the old key until [`Vault::finish_change`] got through.
+    pub fn change_password(
+        &self,
+        current: &Secret,
+        new: &Secret,
+        names: &[String],
+        settings: &[u8],
+    ) -> Result<()> {
         check_password(new)?;
-        let key = self.read_record(current)?;
-        self.write_record(new, &key)
+        let now = self.read_record(current)?;
+        // An unfinished change first: the record has room for one old key.
+        self.finish_change(names, settings)?;
+        let mut key = Key::default();
+        random(&mut *key)?;
+        self.write_record(new, &key, Some(&now.key))?;
+        if let Some(open) = self.open.write().unwrap().as_mut() {
+            open.keys = Keys {
+                key,
+                old: Some(now.key),
+            };
+        }
+        if let Err(e) = self.finish_change(names, settings) {
+            tracing::warn!("the new password holds; re-encrypting goes on at the next unlock: {e}");
+        }
+        Ok(())
+    }
+
+    /// Seal every value in `names` under the current key and forget the one
+    /// before. Does nothing when no password change is unfinished.
+    pub fn finish_change(&self, names: &[String], settings: &[u8]) -> Result<()> {
+        let keys = self.keys()?;
+        let Some(old) = &keys.old else {
+            return Ok(());
+        };
+        for name in names {
+            let Stored::Sealed(bytes) = self.stored(name)? else {
+                continue;
+            };
+            if decrypt(&keys.key, name, &bytes).is_some() {
+                continue;
+            }
+            match decrypt(old, name, &bytes) {
+                Some(value) => self.set(name, value)?,
+                None => tracing::warn!("a stored value cannot be read and stays as it is"),
+            }
+        }
+        self.keep_signature(self.sign(settings)?)?;
+        let mut record = self.record()?;
+        (record.old_nonce, record.old_key) = (None, None);
+        self.keep_record(&record)?;
+        if let Some(open) = self.open.write().unwrap().as_mut() {
+            open.keys.old = None;
+        }
+        Ok(())
     }
 
     /// Forget the key. `false`: there was none.
@@ -222,40 +340,32 @@ impl Vault {
         Ok(())
     }
 
-    /// Encrypt a value that was stored before there was a password, moving
-    /// it from the entry `old` to `new`.
-    pub fn seal_plain(&self, old: &str, new: &str) -> Result<()> {
-        match self.inner.get(old)? {
-            Some(v) if !v.expose().starts_with(FORMAT) => {
-                self.set(new, v)?;
-                self.inner.delete(old)
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn hold(&self, key: Key, lasts: Duration) {
+    fn hold(&self, keys: Keys, lasts: Duration) {
         *self.open.write().unwrap() = Some(Open {
-            key,
+            keys,
             since_wall: Utc::now(),
             since_mono: Instant::now(),
             lasts,
         });
     }
 
-    fn key(&self) -> Result<Key> {
+    fn keys(&self) -> Result<Keys> {
         let open = self.open.read().unwrap();
         open.as_ref()
             .filter(|o| !o.over(Utc::now(), Instant::now()))
-            .map(|o| o.key.clone())
+            .map(|o| Keys {
+                key: o.keys.key.clone(),
+                old: o.keys.old.clone(),
+            })
             .ok_or_else(|| WardenError::Keychain("agentkeys is locked".into()))
     }
 
-    fn write_record(&self, password: &Secret, key: &Key) -> Result<()> {
+    fn write_record(&self, password: &Secret, key: &Key, old: Option<&Key>) -> Result<()> {
         let mut salt = [0u8; 16];
         random(&mut salt)?;
         let wrapper = derive(password, &salt, self.kdf)?;
         let (nonce, wrapped) = seal(&wrapper, RECORD_AAD, &**key)?;
+        let old = old.map(|old| seal(key, OLD_AAD, &**old)).transpose()?;
         let record = Record {
             version: 1,
             memory_kib: self.kdf.memory_kib,
@@ -264,17 +374,27 @@ impl Vault {
             salt: B64.encode(salt),
             nonce: B64.encode(nonce),
             key: B64.encode(wrapped),
+            old_nonce: old.as_ref().map(|(nonce, _)| B64.encode(nonce)),
+            old_key: old.map(|(_, sealed)| B64.encode(sealed)),
         };
-        let json = serde_json::to_string(&record).map_err(|_| damaged())?;
+        self.keep_record(&record)
+    }
+
+    fn keep_record(&self, record: &Record) -> Result<()> {
+        let json = serde_json::to_string(record).map_err(|_| damaged())?;
         self.inner.set(RECORD, Secret::new(json))
     }
 
-    fn read_record(&self, password: &Secret) -> Result<Key> {
+    fn record(&self) -> Result<Record> {
         let stored = self
             .inner
             .get(RECORD)?
             .ok_or_else(|| invalid("no password is set yet"))?;
-        let r: Record = serde_json::from_str(stored.expose()).map_err(|_| damaged())?;
+        serde_json::from_str(stored.expose()).map_err(|_| damaged())
+    }
+
+    fn read_record(&self, password: &Secret) -> Result<Keys> {
+        let r = self.record()?;
         if r.version != 1 {
             return Err(invalid(
                 "the password was saved by a newer agentkeys; update the app",
@@ -293,12 +413,37 @@ impl Vault {
         let wrapper = derive(password, &decode(&r.salt)?, kdf)?;
         let plain = open(&wrapper, RECORD_AAD, &decode(&r.nonce)?, &decode(&r.key)?)
             .ok_or_else(|| invalid(WRONG_PASSWORD))?;
-        let mut key = Key::default();
-        if plain.len() != key.len() {
-            return Err(damaged());
+        let key = to_key(&plain)?;
+        let old = match (&r.old_nonce, &r.old_key) {
+            (Some(nonce), Some(sealed)) => {
+                let plain = open(&key, OLD_AAD, &decode(nonce)?, &decode(sealed)?);
+                Some(to_key(&plain.ok_or_else(damaged)?)?)
+            }
+            _ => None,
+        };
+        Ok(Keys { key, old })
+    }
+
+    /// The sealed bytes of a value, put back together. An error is the
+    /// store's: the value may well be there.
+    fn stored(&self, name: &str) -> Result<Stored> {
+        let Some(head) = self.inner.get(name)? else {
+            return Ok(Stored::Missing);
+        };
+        let first = head
+            .expose()
+            .strip_prefix(FORMAT)
+            .and_then(|rest| rest.splitn(3, '.').nth(2));
+        let Some(mut text) = first.map(str::to_string) else {
+            return Ok(Stored::Damaged);
+        };
+        for part in Self::other_parts(name, head.expose()) {
+            match self.inner.get(&part)? {
+                Some(chunk) => text.push_str(chunk.expose()),
+                None => return Ok(Stored::Damaged),
+            }
         }
-        key.copy_from_slice(&plain);
-        Ok(key)
+        Ok(B64.decode(text).map_or(Stored::Damaged, Stored::Sealed))
     }
 
     /// The entries after the first that `head` says its value is spread over.
@@ -327,7 +472,7 @@ impl KeychainStore for Vault {
         if !name.starts_with(SEALED) {
             return self.inner.set(name, value);
         }
-        let key = self.key()?;
+        let key = self.keys()?.key;
         if value.expose().len() > MAX_VALUE_BYTES {
             return Err(invalid(&format!(
                 "this value is too long: at most {MAX_VALUE_BYTES} characters"
@@ -370,24 +515,18 @@ impl KeychainStore for Vault {
         if !name.starts_with(SEALED) {
             return self.inner.get(name);
         }
-        let key = self.key()?;
-        let Some(head) = self.inner.get(name)? else {
-            return Ok(None);
+        let keys = self.keys()?;
+        let bytes = match self.stored(name)? {
+            Stored::Missing => return Ok(None),
+            Stored::Damaged => return Err(damaged()),
+            Stored::Sealed(bytes) => bytes,
         };
-        let mut fields = head
-            .expose()
-            .strip_prefix(FORMAT)
-            .ok_or_else(damaged)?
-            .splitn(3, '.');
-        let mut text = fields.nth(2).ok_or_else(damaged)?.to_string();
-        for part in Self::other_parts(name, head.expose()) {
-            text.push_str(self.inner.get(&part)?.ok_or_else(damaged)?.expose());
-        }
-        let bytes = B64.decode(text).map_err(|_| damaged())?;
-        let (nonce, sealed) = bytes.split_at_checked(24).ok_or_else(damaged)?;
-        let plain = open(&key, name.as_bytes(), nonce, sealed).ok_or_else(damaged)?;
-        let value = std::str::from_utf8(&plain).map_err(|_| damaged())?;
-        Ok(Some(Secret::new(value.to_string())))
+        [Some(&keys.key), keys.old.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|key| decrypt(key, name, &bytes))
+            .map(Some)
+            .ok_or_else(damaged)
     }
 
     fn delete(&self, name: &str) -> Result<()> {
@@ -423,11 +562,45 @@ fn tag(key: &Key, settings: &[u8]) -> String {
         .collect()
 }
 
+fn to_key(bytes: &[u8]) -> Result<Key> {
+    let mut key = Key::default();
+    if bytes.len() != key.len() {
+        return Err(damaged());
+    }
+    key.copy_from_slice(bytes);
+    Ok(key)
+}
+
+/// The value sealed in `bytes` (nonce, then ciphertext) under `name`.
+fn decrypt(key: &Key, name: &str, bytes: &[u8]) -> Option<Secret> {
+    let (nonce, sealed) = bytes.split_at_checked(24)?;
+    let plain = open(key, name.as_bytes(), nonce, sealed)?;
+    let value = std::str::from_utf8(&plain).ok()?;
+    Some(Secret::new(value.to_string()))
+}
+
 fn check_password(password: &Secret) -> Result<()> {
-    if password.expose().chars().count() < MIN_PASSWORD {
+    let chars: Vec<char> = password.expose().chars().collect();
+    if chars.len() < MIN_PASSWORD {
         return Err(invalid(&format!(
             "use a password of at least {MIN_PASSWORD} characters"
         )));
+    }
+    let lower = Zeroizing::new(password.expose().to_lowercase());
+    // One short piece over and over: "aaaaaaaaaa", "abc123abc123".
+    let repeated = (1..=chars.len() / 2).any(|unit| {
+        chars
+            .iter()
+            .zip(&chars[unit..])
+            .all(|(first, next)| first == next)
+    });
+    let walk = WALKS.iter().any(|walk| {
+        walk.contains(lower.as_str()) || walk.chars().rev().collect::<String>().contains(&*lower)
+    });
+    if repeated || walk || COMMON.contains(&lower.as_str()) {
+        return Err(invalid(
+            "this password is too easy to guess; use a few words that do not belong together",
+        ));
     }
     Ok(())
 }
@@ -508,7 +681,10 @@ mod tests {
     #[test]
     fn either_clock_ends_the_unlock() {
         let open = Open {
-            key: Key::default(),
+            keys: Keys {
+                key: Key::default(),
+                old: None,
+            },
             since_wall: Utc::now(),
             since_mono: Instant::now(),
             lasts: HOUR,
@@ -572,6 +748,28 @@ mod tests {
         let err = vault.get("secret/a").unwrap_err().to_string();
         assert!(err.contains("locked") && !err.contains("secret/"), "{err}");
         assert!(vault.set("secret/a", Secret::new("v".into())).is_err());
+    }
+
+    #[test]
+    fn easy_passwords_are_refused() {
+        for bad in [
+            "short pw",
+            "password123",
+            "Password1234",
+            "aaaaaaaaaa",
+            "abcabcabcabc",
+            "1212121212",
+            "0123456789",
+            "9876543210",
+            "qwertyuiop",
+            "abcdefghijk",
+        ] {
+            let err = check_password(&Secret::new(bad.into())).unwrap_err();
+            assert!(matches!(err, WardenError::Validation(_)), "{bad}");
+        }
+        for good in ["correct horse battery", "my password is 7 cats"] {
+            check_password(&Secret::new(good.into())).unwrap();
+        }
     }
 
     /// How long an unlock takes with the real parameters:

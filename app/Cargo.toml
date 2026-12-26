@@ -42,3 +42,7 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# The registry policies and the message box of `src/guard.rs`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }

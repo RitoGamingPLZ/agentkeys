@@ -4,7 +4,7 @@
 //! role has an MCP service of its own, so a session opened with one role's
 //! token cannot be continued with another's.
 
-use crate::approvals::{AskPerson, CALLER, Caller, shown_data};
+use crate::approvals::{AskPerson, CALLER, Caller, Note, Windowed, Windows, shown_data};
 use crate::broker::{Broker, RolePresets};
 use crate::vault::VaultState;
 use axum::Router;
@@ -12,20 +12,25 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
 use mcp_warden::executor::ActionExecutor;
 use mcp_warden::mcp::server::{ProxyHttpArgs, WardenServer};
-use mcp_warden_core::audit::AuditSink;
+use mcp_warden_core::audit::{AuditDecision, AuditEvent, AuditFilter, AuditOutcome, AuditSink};
+use mcp_warden_core::error::{Result, WardenError};
+use mcp_warden_core::keychain::KeychainStore;
+use mcp_warden_core::secret::Secret;
 use rmcp::ErrorData as McpError;
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
 use rmcp::handler::server::tool::{IntoCallToolResult, ToolCallContext};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResponse, CallToolResult, JsonObject, Tool};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
-use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
+use rmcp::transport::streamable_http_server::{
+    SessionManager, StreamableHttpServerConfig, StreamableHttpService,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -33,6 +38,9 @@ pub const DEFAULT_PORT: u16 = 47321;
 
 /// An agent may sit idle for most of a day and then carry on.
 const SESSION_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// The most sessions of one role. Opening one more ends the one idle longest.
+const MAX_SESSIONS: usize = 20;
 
 /// Agents get HTTP calls only: `list_presets`, `proxy_http` and
 /// `request_access`. In particular not `get_secret_for_env`, which would put
@@ -42,8 +50,65 @@ type Mcp = StreamableHttpService<WardenServer, LocalSessionManager>;
 struct Gate {
     broker: Arc<Broker>,
     port: u16,
-    /// By role id: the token hash the service was made for, and the service.
-    services: Mutex<HashMap<String, (String, Arc<Mcp>)>>,
+    /// By role id.
+    services: Mutex<HashMap<String, Arc<Service>>>,
+}
+
+/// The MCP server of one role and token, and its open sessions.
+struct Service {
+    token_hash: String,
+    mcp: Mcp,
+    sessions: Arc<LocalSessionManager>,
+    /// The session ids, the longest idle one first.
+    used: Mutex<Vec<String>>,
+}
+
+impl Service {
+    fn touch(&self, id: &str) {
+        let mut used = self.used.lock().unwrap();
+        if let Some(at) = used.iter().position(|s| s == id) {
+            let id = used.remove(at);
+            used.push(id);
+        }
+    }
+
+    /// Count the new session `id` in, ending the longest idle beyond the
+    /// limit.
+    async fn opened(&self, id: &str) {
+        let known = self.used.lock().unwrap().clone();
+        // Ended since: by the agent, or for being idle too long.
+        for old in known {
+            if !matches!(
+                self.sessions.has_session(&old.as_str().into()).await,
+                Ok(true)
+            ) {
+                self.used.lock().unwrap().retain(|s| *s != old);
+            }
+        }
+        let over: Vec<String> = {
+            let mut used = self.used.lock().unwrap();
+            used.push(id.to_string());
+            let extra = used.len().saturating_sub(MAX_SESSIONS);
+            used.drain(..extra).collect()
+        };
+        for old in over {
+            if let Err(e) = self.sessions.close_session(&old.as_str().into()).await {
+                tracing::warn!("could not end an idle session: {e}");
+            }
+        }
+    }
+}
+
+/// Listen on the server's port. A port another program holds is remembered:
+/// that program now gets what agents send there.
+pub async fn bind(broker: &Broker, port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let bound = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
+    if let Err(e) = &bound
+        && e.kind() == std::io::ErrorKind::AddrInUse
+    {
+        broker.port_taken();
+    }
+    bound
 }
 
 /// Serve on `listener`, which must be bound to a loopback address.
@@ -63,15 +128,30 @@ pub async fn serve(broker: Arc<Broker>, listener: tokio::net::TcpListener) -> st
 }
 
 async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
-    match admit(&gate, &request) {
-        Ok(service) => service.handle(request).await.map(Body::new),
-        Err(refused) => refused,
+    let service = match admit(&gate, &request) {
+        Ok(service) => service,
+        Err(refused) => return refused,
+    };
+    let session = |headers: &axum::http::HeaderMap| {
+        let id = headers.get("mcp-session-id")?.to_str().ok()?;
+        Some(id.to_string())
+    };
+    let asked_for = session(request.headers());
+    if let Some(id) = &asked_for {
+        service.touch(id);
     }
+    let response = service.mcp.handle(request).await.map(Body::new);
+    if asked_for.is_none()
+        && let Some(id) = session(response.headers())
+    {
+        service.opened(&id).await;
+    }
+    response
 }
 
 /// The MCP service of the role `request` is for, or why it is refused.
 #[allow(clippy::result_large_err)]
-fn admit(gate: &Gate, request: &Request) -> Result<Arc<Mcp>, Response> {
+fn admit(gate: &Gate, request: &Request) -> std::result::Result<Arc<Service>, Response> {
     let header = |name| request.headers().get(name).and_then(|v| v.to_str().ok());
     // A web page can reach a loopback port, directly or by pointing its own
     // name here (DNS rebinding). Agents are programs: they send this
@@ -107,40 +187,58 @@ fn refuse(status: StatusCode, why: &str) -> Response {
 }
 
 impl Gate {
-    fn service(&self, role: String, token_hash: String) -> Arc<Mcp> {
+    fn service(&self, role: String, token_hash: String) -> Arc<Service> {
         let mut services = self.services.lock().unwrap();
-        if let Some((hash, service)) = services.get(&role)
-            && *hash == token_hash
+        if let Some(service) = services.get(&role)
+            && service.token_hash == token_hash
         {
             return service.clone();
         }
         // New role, or a new token: sessions of the old token end here.
         let mut sessions = LocalSessionManager::default();
         sessions.session_config.keep_alive = Some(SESSION_IDLE);
-        let (broker, id) = (self.broker.clone(), role.clone());
-        let service = Arc::new(StreamableHttpService::new(
-            move || session(&broker, &id).map_err(std::io::Error::other),
-            Arc::new(sessions),
+        let sessions = Arc::new(sessions);
+        let (broker, id, hash) = (self.broker.clone(), role.clone(), token_hash.clone());
+        let mcp = StreamableHttpService::new(
+            move || session(&broker, &id, &hash).map_err(std::io::Error::other),
+            sessions.clone(),
             StreamableHttpServerConfig::default(),
-        ));
-        services.insert(role, (token_hash, service.clone()));
+        );
+        let service = Arc::new(Service {
+            token_hash,
+            mcp,
+            sessions,
+            used: Mutex::default(),
+        });
+        services.insert(role, service.clone());
         service
     }
 }
 
 /// The server of one agent session. Each has its own executor, so "allow
 /// for 15 minutes" covers the session that asked and no other.
-fn session(broker: &Arc<Broker>, role: &str) -> mcp_warden_core::error::Result<WardenServer> {
-    let audit = Arc::new(broker.open_audit()?);
+fn session(broker: &Arc<Broker>, role: &str, token_hash: &str) -> Result<WardenServer> {
+    let audit = Arc::new(SessionAudit {
+        log: Box::new(broker.open_audit()?),
+        broker: broker.clone(),
+    });
     // Who asked, in every record of this session.
     audit.set_session(role);
     let client: Arc<OnceLock<String>> = Arc::default();
     let ask = AskPerson {
         broker: broker.clone(),
         role: role.to_string(),
+        token_hash: token_hash.to_string(),
         client: client.clone(),
+        windows: Windows::default(),
     };
-    let executor = ActionExecutor::new(broker.keychain(), Arc::new(ask), None, audit)
+    let keychain = SessionKeychain {
+        store: broker.keychain(),
+        broker: broker.clone(),
+        role: role.to_string(),
+        token_hash: token_hash.to_string(),
+    };
+    let executor = ActionExecutor::new(Arc::new(keychain), Arc::new(ask), None, audit)
         .with_state_dir(broker.dir().to_path_buf());
     let presets = RolePresets {
         broker: broker.clone(),
@@ -153,28 +251,145 @@ fn session(broker: &Arc<Broker>, role: &str) -> mcp_warden_core::error::Result<W
         .into_iter()
         .find(|t| t.name == "proxy_http")
     {
-        tools.add_route(proxy_route(tool, broker.clone(), role.to_string()));
+        let (role, hash) = (role.to_string(), token_hash.to_string());
+        tools.add_route(proxy_route(tool, broker.clone(), role, hash));
     }
     Ok(server.with_only_tools(&["list_presets"], tools))
 }
 
+/// The credential store as one session's executor sees it. A value is read
+/// just before it is sent, after any wait for the person: the call must
+/// still be allowed what it was allowed when it arrived.
+struct SessionKeychain {
+    store: Arc<dyn KeychainStore>,
+    broker: Arc<Broker>,
+    role: String,
+    token_hash: String,
+}
+
+impl SessionKeychain {
+    fn check(&self) -> Result<()> {
+        let unchanged = CALLER.try_with(|c| {
+            let now = self
+                .broker
+                .ticket(&self.role, Some(&self.token_hash), &c.preset);
+            now.is_some() && now == c.ticket
+        });
+        if unchanged == Ok(true) {
+            return Ok(());
+        }
+        Err(WardenError::Executor(
+            "the user changed or stopped this access while the call waited; nothing was sent"
+                .into(),
+        ))
+    }
+}
+
+impl KeychainStore for SessionKeychain {
+    fn set(&self, name: &str, value: Secret) -> Result<()> {
+        self.store.set(name, value)
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Secret>> {
+        if name.starts_with("secret/") {
+            self.check()?;
+        }
+        self.store.get(name)
+    }
+
+    fn delete(&self, name: &str) -> Result<()> {
+        self.store.delete(name)
+    }
+
+    fn list_names(&self) -> Result<Vec<String>> {
+        self.store.list_names()
+    }
+}
+
+/// The audit log as one session's executor sees it. It adds what only the
+/// broker knows about a decision: a call that ran in an approval window of
+/// ours, and where a person answered.
+struct SessionAudit {
+    log: Box<dyn AuditSink>,
+    broker: Arc<Broker>,
+}
+
+impl AuditSink for SessionAudit {
+    fn record_decision(&self, id: i64, decision: AuditDecision) -> Result<()> {
+        let note = CALLER
+            .try_with(|c| std::mem::take(&mut *c.note.lock().unwrap()))
+            .unwrap_or_else(|_| Note::default());
+        if let Some(source) = note.answered {
+            self.broker.answered(id, source);
+        }
+        match note.window {
+            Some(Windowed::Reused(event)) if decision == AuditDecision::Approved => {
+                return self.log.record_windowed(id, event);
+            }
+            // Before the record, so that a call behind this one finds it.
+            Some(Windowed::Opens(windows, preset, window))
+                if decision == AuditDecision::Approved =>
+            {
+                windows.lock().unwrap().insert(preset, (window, id));
+            }
+            _ => {}
+        }
+        self.log.record_decision(id, decision)
+    }
+
+    fn record_pending(&self, preset: &str, action: &str, summary: &str) -> Result<i64> {
+        self.log.record_pending(preset, action, summary)
+    }
+
+    fn record_outcome(&self, id: i64, outcome: AuditOutcome) -> Result<()> {
+        self.log.record_outcome(id, outcome)
+    }
+
+    fn record_windowed(&self, id: i64, via_event_id: i64) -> Result<()> {
+        self.log.record_windowed(id, via_event_id)
+    }
+
+    fn recent(&self, limit: usize) -> Result<Vec<AuditEvent>> {
+        self.log.recent(limit)
+    }
+
+    fn since(&self, ts: DateTime<Utc>) -> Result<Vec<AuditEvent>> {
+        self.log.since(ts)
+    }
+
+    fn query(&self, filter: &AuditFilter) -> Result<Vec<AuditEvent>> {
+        self.log.query(filter)
+    }
+
+    fn set_session(&self, id: &str) {
+        self.log.set_session(id);
+    }
+
+    fn set_client(&self, client: &str) {
+        self.log.set_client(client);
+    }
+}
+
 /// mcp-warden's `proxy_http`, after waiting for the vault and with what the
 /// question needs to know about the call.
-fn proxy_route(tool: Tool, broker: Arc<Broker>, role: String) -> ToolRoute<WardenServer> {
-    // The lock count at this session's last call.
-    let locks = Arc::new(AtomicU64::new(broker.lock_count()));
+fn proxy_route(
+    tool: Tool,
+    broker: Arc<Broker>,
+    role: String,
+    token_hash: String,
+) -> ToolRoute<WardenServer> {
     ToolRoute::new_dyn(tool, move |ctx: ToolCallContext<'_, WardenServer>| {
-        let (broker, role, locks) = (broker.clone(), role.clone(), locks.clone());
-        Box::pin(async move { proxy(&broker, &role, &locks, ctx).await })
+        let (broker, role, token_hash) = (broker.clone(), role.clone(), token_hash.clone());
+        Box::pin(async move { proxy(&broker, &role, &token_hash, ctx).await })
     })
 }
 
 async fn proxy(
     broker: &Broker,
     role: &str,
-    locks: &AtomicU64,
+    token_hash: &str,
     ctx: ToolCallContext<'_, WardenServer>,
-) -> Result<CallToolResponse, McpError> {
+) -> std::result::Result<CallToolResponse, McpError> {
     let server = ctx.service;
     let arguments = Value::Object(ctx.arguments.unwrap_or_default());
     let args: ProxyHttpArgs = serde_json::from_value(arguments).map_err(|e| {
@@ -182,9 +397,9 @@ async fn proxy(
     })?;
     // A call the role could never make, or a paused agentkeys, is refused at
     // once: only a call that could run is worth asking for the password.
-    let could_run = broker
-        .presets(role)
-        .is_ok_and(|p| p.iter().any(|p| p.name == args.preset_name));
+    // What the call is allowed now is what it may still be allowed later.
+    let ticket = broker.ticket(role, Some(token_hash), &args.preset_name);
+    let could_run = ticket.is_some();
     let mut waited = false;
     let refuse = |why: String| {
         let summary = mcp_warden::executor::summary::http(&args.method, None, &args.path);
@@ -225,19 +440,25 @@ async fn proxy(
         if broker.vault_state() == VaultState::Locked {
             waited = true;
             broker
-                .wait_unlock(role, server.client_name())
+                .wait_unlock(role, server.client_name(), secret)
                 .await
                 .map_err(|e| refuse(e.to_string()))?;
+            if broker.ticket(role, Some(token_hash), &args.preset_name) != ticket {
+                return Err(refuse(
+                    "the user changed or stopped this access while the call waited; nothing \
+                     was sent"
+                        .into(),
+                ));
+            }
         }
-    }
-    let count = broker.lock_count();
-    if locks.swap(count, Ordering::SeqCst) != count {
-        server.executor.end_approval_windows().await;
     }
     let caller = Caller {
         peer: ctx.request_context.peer.clone(),
         data: shown_data(args.query.as_ref(), args.body.as_ref()),
         waited,
+        preset: args.preset_name.clone(),
+        ticket,
+        note: Arc::default(),
     };
     CALLER
         .scope(caller, server.proxy_http(Parameters(args)))
@@ -305,7 +526,7 @@ fn ask_access(
     role: &str,
     client: &str,
     arguments: Option<JsonObject>,
-) -> Result<CallToolResult, McpError> {
+) -> std::result::Result<CallToolResult, McpError> {
     let args: AccessArgs = serde_json::from_value(Value::Object(arguments.unwrap_or_default()))
         .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
     if !broker.serving() {

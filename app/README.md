@@ -10,7 +10,7 @@ The builds are **not signed** yet, so Windows and macOS warn you (see below).
 There is no auto-update and no telemetry. To update, quit agentkeys and use
 the same tool again (`brew upgrade`, `scoop update agentkeys`, or the script).
 
-**macOS (Intel and Apple silicon), Homebrew**
+**macOS (Apple chips, M1 or newer), Homebrew**
 
 ```bash
 brew tap RitoGamingPLZ/agentkeys https://github.com/RitoGamingPLZ/agentkeys
@@ -47,7 +47,7 @@ Both scripts check the SHA-256 of the download before they install it.
 |--------|------|
 | Windows installer | [agentkeys-windows-x64-setup.exe](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-setup.exe) |
 | Windows portable | [agentkeys-windows-x64-portable.zip](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-portable.zip) |
-| macOS | [agentkeys-macos-universal.dmg](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-macos-universal.dmg) |
+| macOS | [agentkeys-macos-arm64.dmg](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-macos-arm64.dmg) |
 | Linux, Debian and Ubuntu | [agentkeys-linux-x64.deb](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.deb) |
 | Linux, other | [agentkeys-linux-x64.AppImage](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.AppImage) |
 | Checksums | [SHA256SUMS](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/SHA256SUMS) |
@@ -94,8 +94,8 @@ gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
 
 ## How it works
 
-1. **Choose a password** at the first start (at least 10 characters). It
-   protects your stored keys.
+1. **Choose a password** at the first start (at least 10 characters, and not a
+   very common or repeating one). It protects your stored keys.
 2. **Add a secret**: the key, and the one API address it may be sent to. A
    secret is global or belongs to one project.
 3. **Add a role** for each agent job in a project, such as `shop/builder`. For
@@ -107,6 +107,11 @@ gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
 5. When a role says *Ask me*, you get a question: allow once, allow for 15
    minutes, or deny. It shows what the agent sends. No answer in two minutes
    means no.
+
+"Allow for 15 minutes" covers one secret, one agent session, and only reading
+or only changing things. Any change in the app, a lock or a pause ends it. After
+you deny, the same role cannot ask for the same secret again for 5 seconds, then
+15 seconds, 1 minute and 5 minutes.
 
 An agent that lacks access calls `request_access`, and the app shows you what it
 needs and why. You never paste a key into a chat.
@@ -120,6 +125,10 @@ needs and why. You never paste a key into a chat.
   opens the unlock window and waits up to two minutes.
 - You type the password only in the app's own window. agentkeys never asks for
   it in a terminal or in a chat. Do not give it to an agent.
+- Changing the password encrypts every stored key again under a new key.
+- If the settings file changed outside the app, or the password entry
+  disappeared without a reset, nothing is used until you look and accept.
+  Accepting replaces every role's token: connect your agents again.
 - **There is no way to get a forgotten password back.** You can only reset
   agentkeys, which deletes every stored key. Your roles and settings stay.
 
@@ -127,7 +136,8 @@ needs and why. You never paste a key into a chat.
 
 Some agents (Claude Code, Codex, T3 Code) can show the question in their own
 terminal. The app shows it too, and the first answer counts. In the terminal you
-can allow once or deny. "Allow for 15 minutes" is only in the app.
+can allow once or deny. "Allow for 15 minutes" is only in the app. An answer
+that comes in under a second does not count: the question goes to the app.
 
 - You can switch this off for each role: **Answer in the agent's terminal**.
 - A secret with **Always ask me** is asked only in the app.
@@ -149,9 +159,27 @@ ours. Closing the window leaves only the tray icon and the local server.
 
 ## What it does not protect against
 
-- Agents run as you. A program that runs as you can read another role's token
-  from that project's settings. Roles keep an agent to its job; they are not a
-  wall against malware.
+- Agents run as you. An agent can usually read its own role's token, and then
+  answer its own terminal questions. A program that runs as you can also read
+  another role's token from that project's settings. Roles keep an agent to its
+  job; they are not a wall against malware.
+- A program that runs as you can replace the app or show a window that looks
+  like it. It can copy the encrypted keys and guess your password on its own
+  computer, so use a long one.
+- Someone who can write your credential store and settings file can put back an
+  older pair of both.
+- While you type the password, and while agentkeys is unlocked, the password and
+  keys may stay in the memory of the app or its web view, in swap, in the
+  hibernation file or in a crash dump.
+- agentkeys removes the key from what an API sends back, but misses it if the
+  API splits, cuts or changes it.
+- A program that runs as you can edit the activity list.
+- A token you paste into a terminal may stay in the shell history or the
+  clipboard history.
+- A download's checksum and attestation do not help if the repository itself is
+  taken over. Whoever can push to its `main` branch can publish a build.
+- If another program takes agentkeys' port, agents send it their token.
+  agentkeys warns you; make new tokens if you did not expect that.
 - The password protects the keys while agentkeys is locked. Malware that
   records your typing, or reads the app's memory while it is unlocked, can get
   them.
@@ -165,6 +193,7 @@ ours. Closing the window leaves only the tray icon and the local server.
   tools do not go through it yet. Neither do APIs that need form data (Stripe
   changes) or an extra header (Anthropic, Notion).
 - Keys that your own app needs to run (`.env`) are not its job.
+- One role can have 20 agent sessions and 5 waiting questions at a time.
 - No auto-update: check the releases page yourself.
 - The builds are unsigned.
 

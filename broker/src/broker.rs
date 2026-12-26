@@ -1,6 +1,6 @@
 //! The one owner of the secrets, the roles and the questions.
 
-use crate::approvals::{ANSWER_WITHIN, Answer, Approvals, PendingKind};
+use crate::approvals::{ANSWER_WITHIN, Answer, Approvals, PendingKind, Source};
 use crate::book::{Book, Grant, Role, SecretEntry, role_id};
 use crate::vault::{Kdf, Vault, VaultState};
 use base64::Engine;
@@ -12,8 +12,10 @@ use mcp_warden_core::keychain::KeychainStore;
 use mcp_warden_core::presets::PresetSource;
 use mcp_warden_core::secret::Secret;
 use mcp_warden_core::stamp::{self, Confirmation, Scope};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -23,6 +25,14 @@ const FILE: &str = "agentkeys.toml";
 const STAMP: &str = "stamp/agentkeys";
 /// Present while the person has paused all agents, so a restart keeps it.
 const PAUSED: &str = "paused";
+/// Present after another program had the server's port, until the person
+/// dismissed the warning.
+const PORT_TAKEN: &str = "port-taken";
+/// Where each question of the audit log was answered: `<event> <app|terminal>`
+/// lines. Beside the log, so that mcp-warden's records stay as they are.
+const ANSWERS: &str = "answered";
+/// The settings as they were when the person reset the password here.
+const RESET: &str = "vault/reset";
 /// How long unlocking may be chosen to last, and what it lasts if nothing
 /// was chosen.
 pub const UNLOCK_MINUTES: [u32; 4] = [60, 480, 1440, 7200];
@@ -34,8 +44,9 @@ pub struct Broker {
     /// The OS store, seen through the vault.
     kc: Arc<dyn KeychainStore>,
     vault: Arc<Vault>,
-    /// Grows with every lock, so sessions drop their approval windows.
-    locks: AtomicU64,
+    /// Grows with every lock, pause, reset and change: approval windows of
+    /// an earlier one do not count.
+    epoch: AtomicU64,
     pub approvals: Arc<Approvals>,
     book: RwLock<Book>,
     /// The settings file as `book` was read from it or saved to it.
@@ -79,7 +90,7 @@ impl Broker {
             scope,
             kc,
             vault,
-            locks: AtomicU64::new(0),
+            epoch: AtomicU64::new(0),
             approvals: Arc::default(),
             book: RwLock::new(book),
             raw: RwLock::new(raw),
@@ -106,14 +117,24 @@ impl Broker {
     }
 
     /// The person looked at what the changed file says and accepts it.
-    pub fn accept_outside_change(&self) -> Result<()> {
+    /// Every role gets a token nobody has, as whoever changed the file may
+    /// have put their own in; returns the roles to connect again.
+    pub fn accept_outside_change(&self) -> Result<Vec<String>> {
         let _changing = self.changing.lock().unwrap();
         self.require_unlocked()?;
-        let book = self.book();
+        if !self.changed_outside() {
+            return Ok(vec![]);
+        }
+        let mut book = self.book();
+        for role in &mut book.role {
+            role.token_sha256 = sha256(new_token()?.as_bytes());
+        }
+        let roles = book.role.iter().map(Role::id).collect();
         book.validate(&Present)?;
         self.save(book)?;
         self.changed_outside.store(false, Ordering::SeqCst);
-        Ok(())
+        self.finish_password_change();
+        Ok(roles)
     }
 
     pub fn paused(&self) -> bool {
@@ -126,6 +147,7 @@ impl Broker {
         if paused {
             // Pause first: it must hold even if the marker cannot be written.
             self.paused.store(true, Ordering::SeqCst);
+            self.epoch.fetch_add(1, Ordering::SeqCst);
             self.approvals.deny_all(None);
             return std::fs::write(marker, "").map_err(WardenError::Io);
         }
@@ -167,18 +189,21 @@ impl Broker {
     /// Set the first password; the vault is then open.
     pub fn create_vault(&self, password: &Secret) -> Result<()> {
         let _changing = self.changing.lock().unwrap();
+        let settings = self.raw.read().unwrap().clone();
+        let reset = self.kc.get(RESET)?;
+        let after_reset = reset.is_some_and(|r| r.expose() == sha256(settings.as_bytes()));
         self.vault.create(password, self.unlock_time())?;
-        // Settings changed outside are neither trusted with a value nor
-        // signed: accepting them does that.
+        // Settings without a password, and not left by a reset here: someone
+        // else may have made them, or removed the password.
+        if !settings.is_empty() && !after_reset {
+            self.changed_outside.store(true, Ordering::SeqCst);
+        }
+        // Changed settings are not signed: accepting them does that.
         if !self.changed_outside() {
-            // Values stored by a version without a password.
-            for s in self.book().secret {
-                self.vault
-                    .seal_plain(&format!("secret/{}", s.name), &s.keychain_name())?;
-            }
-            let signature = self.vault.sign(self.raw.read().unwrap().as_bytes())?;
+            let signature = self.vault.sign(settings.as_bytes())?;
             self.vault.keep_signature(signature)?;
         }
+        self.kc.delete(RESET)?;
         self.unlocked();
         Ok(())
     }
@@ -205,8 +230,30 @@ impl Broker {
                     self.changed_outside.store(true, Ordering::SeqCst);
                 }
             })?;
+        self.finish_password_change();
         self.unlocked();
         Ok(())
+    }
+
+    /// The entries that hold the secrets' values.
+    fn entries(&self) -> Vec<String> {
+        let book = self.book.read().unwrap();
+        book.secret.iter().map(SecretEntry::keychain_name).collect()
+    }
+
+    /// Go on with a password change that was cut short. Not on settings
+    /// changed outside: they may not name every value.
+    fn finish_password_change(&self) {
+        if self.changed_outside() {
+            return;
+        }
+        let settings = self.raw.read().unwrap().clone();
+        if let Err(e) = self
+            .vault
+            .finish_change(&self.entries(), settings.as_bytes())
+        {
+            tracing::warn!("could not finish the change of password yet: {e}");
+        }
     }
 
     /// Whether the value of `secret` is stored under its present settings.
@@ -216,7 +263,7 @@ impl Broker {
     }
 
     fn unlocked(&self) {
-        self.approvals.resolve_unlock(true);
+        self.approvals.resolve_unlock();
         self.approvals.bump();
     }
 
@@ -224,7 +271,7 @@ impl Broker {
     /// the approval windows.
     pub fn lock(&self) {
         if self.vault.lock() {
-            self.locks.fetch_add(1, Ordering::SeqCst);
+            self.epoch.fetch_add(1, Ordering::SeqCst);
             self.approvals.deny_calls();
             self.approvals.bump();
         }
@@ -242,15 +289,47 @@ impl Broker {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             self.expire();
+            // So that the tray and the windows hear of an expired request.
+            self.approvals.prune(chrono::Utc::now());
         }
     }
 
-    pub(crate) fn lock_count(&self) -> u64 {
-        self.locks.load(Ordering::SeqCst)
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// What a call of `role` to `preset` would be allowed to do right now:
+    /// the preset and the role's token, hashed. `None`: nothing. An approval
+    /// holds only as long as this stays the same. With `token_hash`, only
+    /// for a session opened with that token.
+    pub(crate) fn ticket(
+        &self,
+        role: &str,
+        token_hash: Option<&str>,
+        preset: &str,
+    ) -> Option<String> {
+        if !self.serving() {
+            return None;
+        }
+        let book = self.book.read().unwrap();
+        let role = book.role(role)?;
+        if token_hash.is_some_and(|t| t != role.token_sha256) {
+            return None;
+        }
+        let presets = book.presets(role).ok()?;
+        let preset = presets.iter().find(|p| p.name == preset)?;
+        let preset = serde_json::to_string(preset).ok()?;
+        Some(format!("{} {preset}", role.token_sha256))
     }
 
     /// Ask the person to unlock, and wait for it.
-    pub(crate) async fn wait_unlock(&self, role: &str, client: &str) -> Result<()> {
+    pub(crate) async fn wait_unlock(&self, role: &str, client: &str, secret: &str) -> Result<()> {
+        if let Some(seconds) = self.approvals.cooling(role, secret) {
+            return Err(WardenError::Executor(format!(
+                "the user did not unlock agentkeys a moment ago, so it does not ask again for \
+                 {seconds} s; ask the user before you try again"
+            )));
+        }
         let mut waiting = self.approvals.join_unlock(role, client)?;
         // Unlocked between the caller's look and the question.
         if self.vault_state() == VaultState::Unlocked {
@@ -259,10 +338,13 @@ impl Broker {
         let answered =
             tokio::time::timeout(ANSWER_WITHIN, waiting.unlocked.wait_for(Option::is_some))
                 .await
-                .ok()
-                .and_then(|seen| seen.ok().and_then(|v| *v));
-        if answered == Some(true) {
-            return Ok(());
+                .map(|seen| seen.ok().and_then(|v| *v));
+        match answered {
+            Ok(Some(true)) => return Ok(()),
+            // The person said no, or did not answer.
+            Ok(Some(false)) | Err(_) => self.approvals.struck(role, secret),
+            // agentkeys took the question back.
+            Ok(None) => {}
         }
         Err(WardenError::Executor(
             "agentkeys is locked and the user did not unlock it; nothing was sent".into(),
@@ -276,10 +358,41 @@ impl Broker {
         invalid("Unlock agentkeys first")
     }
 
+    /// Also makes a new vault key and seals every value under it.
     pub fn change_password(&self, current: &Secret, new: &Secret) -> Result<()> {
         let _changing = self.changing.lock().unwrap();
         self.require_unlocked()?;
-        self.vault.change_password(current, new)
+        self.require_ours()?;
+        let settings = self.raw.read().unwrap().clone();
+        self.vault
+            .change_password(current, new, &self.entries(), settings.as_bytes())
+    }
+
+    fn require_ours(&self) -> Result<()> {
+        if self.changed_outside() {
+            return invalid("the settings were changed outside agentkeys; review them first");
+        }
+        Ok(())
+    }
+
+    /// Whether the person still has to hear that another program had the
+    /// server's port.
+    pub fn port_warning(&self) -> bool {
+        self.dir.join(PORT_TAKEN).exists()
+    }
+
+    pub(crate) fn port_taken(&self) {
+        if let Err(e) = std::fs::write(self.dir.join(PORT_TAKEN), "") {
+            tracing::warn!("could not keep the warning about the port: {e}");
+        }
+    }
+
+    pub fn dismiss_port_warning(&self) -> Result<()> {
+        self.require_unlocked()?;
+        match std::fs::remove_file(self.dir.join(PORT_TAKEN)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(WardenError::Io(e)),
+            _ => Ok(()),
+        }
     }
 
     pub fn set_unlock_minutes(&self, minutes: u32) -> Result<()> {
@@ -300,10 +413,15 @@ impl Broker {
     pub fn reset_vault(&self) -> Result<()> {
         let _changing = self.changing.lock().unwrap();
         self.lock();
-        self.approvals.resolve_unlock(false);
-        for s in self.book().secret {
-            self.kc.delete(&s.keychain_name())?;
-            self.kc.delete(&format!("secret/{}", s.name))?;
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.approvals.deny_unlock();
+        for entry in self.entries() {
+            self.kc.delete(&entry)?;
+        }
+        // So that the next password takes these settings as they are.
+        if !self.changed_outside() {
+            let hash = sha256(self.raw.read().unwrap().as_bytes());
+            self.kc.set(RESET, Secret::new(hash))?;
         }
         self.vault.destroy()?;
         self.approvals.bump();
@@ -327,7 +445,9 @@ impl Broker {
         self.change(|book| {
             role_mut(book, id)?.terminal = on;
             Ok(None)
-        })
+        })?;
+        self.approvals.forgive(id, None);
+        Ok(())
     }
 
     /// Add a secret, or change the settings of the one with this name.
@@ -404,7 +524,9 @@ impl Broker {
         self.change(|book| {
             role_mut(book, id)?.grants = grants;
             Ok(None)
-        })
+        })?;
+        self.approvals.forgive(id, None);
+        Ok(())
     }
 
     /// Replace a role's token; the old one stops working at once.
@@ -415,6 +537,7 @@ impl Broker {
             Ok(None)
         })?;
         self.approvals.deny_all(Some(id));
+        self.approvals.forgive(id, None);
         Ok(token)
     }
 
@@ -424,6 +547,7 @@ impl Broker {
             Ok(None)
         })?;
         self.approvals.deny_all(Some(id));
+        self.approvals.forgive(id, None);
         Ok(())
     }
 
@@ -452,9 +576,49 @@ impl Broker {
         LocalSqlite::open(&self.dir.join("audit.db"))
     }
 
-    pub fn recent_activity(&self, limit: usize) -> Result<Vec<AuditEvent>> {
+    pub fn recent_activity(&self, limit: usize) -> Result<Vec<Activity>> {
         self.require_unlocked()?;
-        self.open_audit()?.recent(limit)
+        let answers = self.answers();
+        let events = self.open_audit()?.recent(limit)?;
+        Ok(events
+            .into_iter()
+            .map(|event| Activity {
+                answered_in: answers.get(&event.id).copied(),
+                event,
+            })
+            .collect())
+    }
+
+    /// Note where the question of audit event `event` was answered.
+    pub(crate) fn answered(&self, event: i64, source: Source) {
+        let source = match source {
+            Source::App => "app",
+            Source::Terminal => "terminal",
+        };
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(ANSWERS))
+            // One write, so that two sessions do not mix their lines.
+            .and_then(|mut f| f.write_all(format!("{event} {source}\n").as_bytes()));
+        if let Err(e) = written {
+            tracing::warn!("could not note where a question was answered: {e}");
+        }
+    }
+
+    fn answers(&self) -> HashMap<i64, Source> {
+        let text = std::fs::read_to_string(self.dir.join(ANSWERS)).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| {
+                let (event, source) = line.split_once(' ')?;
+                let source = match source {
+                    "app" => Source::App,
+                    "terminal" => Source::Terminal,
+                    _ => return None,
+                };
+                Some((event.parse().ok()?, source))
+            })
+            .collect()
     }
 
     /// Apply `edit` to a copy, check it, and only then keep it. `edit` may
@@ -470,9 +634,7 @@ impl Broker {
     ) -> Result<()> {
         let _changing = self.changing.lock().unwrap();
         self.require_unlocked()?;
-        if self.changed_outside() {
-            return invalid("the settings were changed outside agentkeys; review them first");
-        }
+        self.require_ours()?;
         let old = self.book();
         let mut book = old.clone();
         let mut value = edit(&mut book)?;
@@ -553,8 +715,20 @@ impl Broker {
         self.vault.keep_signature(signature)?;
         *self.raw.write().unwrap() = raw;
         *self.book.write().unwrap() = book;
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        // Questions about something that is now different are over.
+        self.approvals
+            .revoke(|role, preset| self.ticket(role, None, preset));
         Ok(())
     }
+}
+
+/// An audit event, and where its question was answered.
+#[derive(Debug, Serialize)]
+pub struct Activity {
+    #[serde(flatten)]
+    pub event: AuditEvent,
+    pub answered_in: Option<Source>,
 }
 
 /// A role's presets, read from the broker on every call, so a change in

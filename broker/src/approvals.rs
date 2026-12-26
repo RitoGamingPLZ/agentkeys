@@ -18,7 +18,7 @@ use rmcp::model::{
 };
 use rmcp::service::{ElicitationMode, Peer, PeerRequestOptions, RoleServer};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
@@ -27,15 +27,24 @@ use tokio::sync::{oneshot, watch};
 /// after a while too, and a late answer runs nothing.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 
-/// A terminal that declines faster than this was no person: some clients
-/// decline by themselves.
+/// A terminal that answers faster than this was no person: some clients
+/// accept or decline by themselves.
 const PERSON_NEEDS: Duration = Duration::from_secs(1);
 
-/// The most questions open at once, over all agents.
-const MAX_OPEN: usize = 20;
+/// The most call questions and access requests open at once for one role.
+/// The unlock question has its own place, so it can always be asked.
+const MAX_CALLS: usize = 5;
+const MAX_ACCESS: usize = 3;
 
-/// The most characters of a call the window shows; mcp-warden refuses a
-/// longer one instead of cutting it.
+/// An access request nobody answered goes after this long.
+const ACCESS_LASTS: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// How long the same role cannot ask for the same secret again, after the
+/// first, second, third and every later Deny in a row.
+const COOLDOWNS: [u64; 4] = [5, 15, 60, 300];
+
+/// The most characters of a call's summary; mcp-warden refuses a longer one
+/// instead of cutting it.
 const MAX_SUMMARY: usize = 2000;
 
 /// The most bytes of a call's query and body shown. A terminal is only asked
@@ -68,6 +77,8 @@ pub enum PendingKind {
         data_cut: bool,
         /// How long "allow for a while" would last; `None`: not offered.
         window_seconds: Option<u64>,
+        /// What "allow for a while" would cover.
+        window_scope: Option<Scope>,
         expires_at: chrono::DateTime<chrono::Utc>,
         /// The agent's terminal is asking this too.
         in_terminal: bool,
@@ -84,6 +95,24 @@ pub enum PendingKind {
     },
 }
 
+impl PendingKind {
+    /// The order questions are shown in.
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Unlock { .. } => 0,
+            Self::Call { .. } => 1,
+            Self::Access { .. } => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    Read,
+    Change,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Answer {
@@ -93,10 +122,26 @@ pub enum Answer {
     Deny,
 }
 
+/// Where a person answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    App,
+    Terminal,
+}
+
+/// A decision and, unless agentkeys itself made it, where the person did.
+type Decided = (ApprovalDecision, Option<Source>);
+
 enum Reply {
     None,
-    Call(oneshot::Sender<ApprovalDecision>),
-    /// Every waiting call listens to the one channel.
+    Call {
+        reply: oneshot::Sender<Decided>,
+        /// What the question is about, see [`Broker::ticket`].
+        ticket: String,
+    },
+    /// Every waiting call listens to the one channel. `false`: the person
+    /// dismissed it. Dropped: agentkeys took the question back.
     Unlock {
         unlocked: watch::Sender<Option<bool>>,
         waiting: usize,
@@ -111,8 +156,48 @@ struct Open {
     popup: Option<u32>,
 }
 
+/// Denials in a row, and until when they keep the question from coming back.
+#[derive(Clone, Copy)]
+struct Cooldown {
+    denials: usize,
+    until: Instant,
+}
+
+/// By role and secret.
+#[derive(Default)]
+struct Cooldowns(HashMap<(String, String), Cooldown>);
+
+impl Cooldowns {
+    fn struck(&mut self, role: &str, secret: &str, now: Instant) {
+        let cooldown = self
+            .0
+            .entry((role.to_string(), secret.to_string()))
+            .or_insert(Cooldown {
+                denials: 0,
+                until: now,
+            });
+        let seconds = COOLDOWNS[cooldown.denials.min(COOLDOWNS.len() - 1)];
+        cooldown.denials += 1;
+        cooldown.until = now + Duration::from_secs(seconds);
+    }
+
+    /// The seconds left, if the question may not be raised yet.
+    fn left(&self, role: &str, secret: &str, now: Instant) -> Option<u64> {
+        let cooldown = self.0.get(&(role.to_string(), secret.to_string()))?;
+        let left = cooldown.until.checked_duration_since(now)?;
+        (!left.is_zero()).then(|| left.as_secs_f64().ceil() as u64)
+    }
+
+    /// Start over for `secret`, or for all of `role`'s secrets.
+    fn forgive(&mut self, role: &str, secret: Option<&str>) {
+        self.0
+            .retain(|(r, s), _| r != role || secret.is_some_and(|one| one != s));
+    }
+}
+
 pub struct Approvals {
     open: Mutex<(u64, BTreeMap<u64, Open>)>,
+    cooldowns: Mutex<Cooldowns>,
     /// Bumped whenever the list, or the vault, changes.
     changed: watch::Sender<u64>,
 }
@@ -121,6 +206,7 @@ impl Default for Approvals {
     fn default() -> Self {
         Self {
             open: Mutex::default(),
+            cooldowns: Mutex::default(),
             changed: watch::channel(0).0,
         }
     }
@@ -157,14 +243,20 @@ impl Approvals {
         self.changed.subscribe()
     }
 
+    /// The open questions in the order to show them: unlock, calls, access;
+    /// the oldest first within each.
     pub fn list(&self) -> Vec<Pending> {
+        self.prune(chrono::Utc::now());
         let open = self.open.lock().unwrap();
-        open.1.values().map(|o| o.pending.clone()).collect()
+        let mut list: Vec<Pending> = open.1.values().map(|o| o.pending.clone()).collect();
+        list.sort_by_key(|p| (p.kind.rank(), p.id));
+        list
     }
 
     /// The questions the window should show itself for. The second number
     /// grows when a question has a new reason to be shown.
     pub fn popups(&self) -> Vec<(u64, u32)> {
+        self.prune(chrono::Utc::now());
         let open = self.open.lock().unwrap();
         open.1
             .iter()
@@ -172,10 +264,32 @@ impl Approvals {
             .collect()
     }
 
-    /// Answer a question. `false`: it is no longer open (answered, timed
-    /// out, or the agent went away), so nothing was approved. An unlock
-    /// question can only be denied here: unlocking takes the password.
+    /// Drop the access requests that are too old at `now`.
+    pub(crate) fn prune(&self, now: chrono::DateTime<chrono::Utc>) {
+        let pruned = {
+            let mut open = self.open.lock().unwrap();
+            let before = open.1.len();
+            open.1.retain(|_, o| {
+                !matches!(o.pending.kind, PendingKind::Access { .. })
+                    || now - o.pending.asked_at < ACCESS_LASTS
+            });
+            open.1.len() != before
+        };
+        if pruned {
+            self.bump();
+        }
+    }
+
+    /// Answer a question from the app. `false`: it is no longer open
+    /// (answered, timed out, or the agent went away), so nothing was
+    /// approved. An unlock question can only be denied here: unlocking takes
+    /// the password.
     pub fn answer(&self, id: u64, answer: Answer) -> bool {
+        self.answer_from(id, answer, Some(Source::App))
+    }
+
+    /// `source` is `None` when agentkeys takes the question back itself.
+    fn answer_from(&self, id: u64, answer: Answer, source: Option<Source>) -> bool {
         if answer != Answer::Deny && self.is_unlock(id) {
             return false;
         }
@@ -184,14 +298,17 @@ impl Approvals {
         };
         match open.reply {
             Reply::None => true,
-            Reply::Call(reply) => reply
-                .send(match answer {
+            Reply::Call { reply, .. } => {
+                let decision = match answer {
                     Answer::Once => ApprovalDecision::Approved,
                     Answer::Window => ApprovalDecision::ApprovedForWindow,
                     Answer::Deny => ApprovalDecision::Denied,
-                })
-                .is_ok(),
-            Reply::Unlock { unlocked, .. } => unlocked.send(Some(false)).is_ok(),
+                };
+                reply.send((decision, source)).is_ok()
+            }
+            Reply::Unlock { unlocked, .. } => {
+                source.is_none() || unlocked.send(Some(false)).is_ok()
+            }
         }
     }
 
@@ -203,29 +320,63 @@ impl Approvals {
         )
     }
 
-    fn ids(&self, which: impl Fn(&Pending) -> bool) -> Vec<u64> {
+    fn ids(&self, which: impl Fn(&Open) -> bool) -> Vec<u64> {
         let open = self.open.lock().unwrap();
         open.1
             .values()
-            .filter(|o| which(&o.pending))
+            .filter(|o| which(o))
             .map(|o| o.pending.id)
             .collect()
     }
 
+    fn take_back(&self, which: impl Fn(&Open) -> bool) {
+        for id in self.ids(which) {
+            self.answer_from(id, Answer::Deny, None);
+        }
+    }
+
     /// Deny everything open, or everything `role` asked.
     pub fn deny_all(&self, role: Option<&str>) {
-        for id in self.ids(|p| {
-            role.is_none_or(|r| r == p.role && !matches!(p.kind, PendingKind::Unlock { .. }))
-        }) {
-            self.answer(id, Answer::Deny);
-        }
+        self.take_back(|o| {
+            role.is_none_or(|r| {
+                r == o.pending.role && !matches!(o.pending.kind, PendingKind::Unlock { .. })
+            })
+        });
     }
 
     /// Deny the calls waiting for an answer, as locking does.
     pub(crate) fn deny_calls(&self) {
-        for id in self.ids(|p| matches!(p.kind, PendingKind::Call { .. })) {
-            self.answer(id, Answer::Deny);
-        }
+        self.take_back(|o| matches!(o.reply, Reply::Call { .. }));
+    }
+
+    pub(crate) fn deny_unlock(&self) {
+        self.take_back(|o| matches!(o.reply, Reply::Unlock { .. }));
+    }
+
+    /// Deny the call questions whose ticket no longer holds: `current` is
+    /// the ticket of a role and preset now.
+    pub(crate) fn revoke(&self, current: impl Fn(&str, &str) -> Option<String>) {
+        self.take_back(|o| match (&o.reply, &o.pending.kind) {
+            (Reply::Call { ticket, .. }, PendingKind::Call { secret, .. }) => {
+                current(&o.pending.role, secret).as_ref() != Some(ticket)
+            }
+            _ => false,
+        });
+    }
+
+    /// The seconds `role` still has to wait before it may ask about `secret`.
+    pub(crate) fn cooling(&self, role: &str, secret: &str) -> Option<u64> {
+        let cooldowns = self.cooldowns.lock().unwrap();
+        cooldowns.left(role, secret, Instant::now())
+    }
+
+    pub(crate) fn struck(&self, role: &str, secret: &str) {
+        let mut cooldowns = self.cooldowns.lock().unwrap();
+        cooldowns.struck(role, secret, Instant::now());
+    }
+
+    pub(crate) fn forgive(&self, role: &str, secret: Option<&str>) {
+        self.cooldowns.lock().unwrap().forgive(role, secret);
     }
 
     /// Note that an agent lacks access. Asking again for the same thing
@@ -238,10 +389,17 @@ impl Approvals {
         reason: &str,
         url: Option<&str>,
     ) -> Result<()> {
+        let text = |s: &str, max| {
+            let lines = s.replace(['\n', '\r', '\t'], " ");
+            sanitise_for_prompt(&visible(&lines), max)
+        };
         let kind = PendingKind::Access {
-            service: sanitise_for_prompt(service, 80),
-            reason: sanitise_for_prompt(reason, 400),
-            url: url.map(|u| sanitise_for_prompt(u, 200)),
+            service: text(service, 80),
+            reason: text(reason, 400),
+            url: url.map(|u| text(u, 200)),
+        };
+        let PendingKind::Access { service, .. } = &kind else {
+            unreachable!()
         };
         let service = service.to_lowercase();
         let known = self.list().iter().any(|p| {
@@ -292,15 +450,15 @@ impl Approvals {
         })
     }
 
-    /// Release every call waiting for an unlock.
-    pub(crate) fn resolve_unlock(&self, unlocked: bool) {
-        for id in self.ids(|p| matches!(p.kind, PendingKind::Unlock { .. })) {
+    /// Release every call waiting for an unlock: it happened.
+    pub(crate) fn resolve_unlock(&self) {
+        for id in self.ids(|o| matches!(o.reply, Reply::Unlock { .. })) {
             if let Some(Open {
-                reply: Reply::Unlock { unlocked: tx, .. },
+                reply: Reply::Unlock { unlocked, .. },
                 ..
             }) = self.take(id)
             {
-                let _ = tx.send(Some(unlocked));
+                let _ = unlocked.send(Some(true));
             }
         }
     }
@@ -326,9 +484,19 @@ impl Approvals {
     ) -> Result<u64> {
         let id = {
             let mut open = self.open.lock().unwrap();
-            if open.1.len() >= MAX_OPEN {
+            let most = match kind {
+                PendingKind::Call { .. } => Some(MAX_CALLS),
+                PendingKind::Access { .. } => Some(MAX_ACCESS),
+                PendingKind::Unlock { .. } => None,
+            };
+            let same = open
+                .1
+                .values()
+                .filter(|o| o.pending.role == role && o.pending.kind.rank() == kind.rank())
+                .count();
+            if most.is_some_and(|most| same >= most) {
                 return Err(WardenError::Executor(
-                    "too many questions are already waiting for the user".into(),
+                    "too many questions of this role are already waiting for the user".into(),
                 ));
             }
             open.0 += 1;
@@ -336,7 +504,7 @@ impl Approvals {
             let pending = Pending {
                 id,
                 role: role.to_string(),
-                client: client.to_string(),
+                client: sanitise_for_prompt(&visible(client), 100),
                 asked_at: chrono::Utc::now(),
                 kind,
             };
@@ -367,9 +535,45 @@ impl Approvals {
     }
 }
 
-/// What the transport needs to know about the tool call it is asking for,
-/// which mcp-warden's request does not carry. Set around the call, in the
-/// task that handles it.
+/// An "allow for a while" of one session and preset. It holds only for what
+/// was approved (`ticket`), until the broker's next lock, pause, reset or
+/// change (`epoch`), and until both clocks say so: the wall clock also
+/// counts the time the computer slept, the monotonic one does not move when
+/// someone turns the clock back.
+pub(crate) struct Window {
+    ticket: String,
+    epoch: u64,
+    until_wall: chrono::DateTime<chrono::Utc>,
+    until_mono: Instant,
+}
+
+impl Window {
+    fn live(&self, wall: chrono::DateTime<chrono::Utc>, mono: Instant) -> bool {
+        wall < self.until_wall && mono < self.until_mono
+    }
+}
+
+/// A session's windows, by preset name, each with the audit event of the
+/// approval that opened it.
+pub(crate) type Windows = Arc<Mutex<HashMap<String, (Window, i64)>>>;
+
+/// What the audit log learns about a call beyond mcp-warden's decision.
+#[derive(Default)]
+pub(crate) struct Note {
+    pub(crate) answered: Option<Source>,
+    pub(crate) window: Option<Windowed>,
+}
+
+pub(crate) enum Windowed {
+    /// The call ran in the window this approval event opened.
+    Reused(i64),
+    /// This call's approval opens a window.
+    Opens(Windows, String, Window),
+}
+
+/// What the transport and the stores need to know about the tool call, which
+/// mcp-warden's requests do not carry. Set around the call, in the task that
+/// handles it.
 #[derive(Clone)]
 pub(crate) struct Caller {
     pub(crate) peer: Peer<RoleServer>,
@@ -377,10 +581,43 @@ pub(crate) struct Caller {
     pub(crate) data: Option<String>,
     /// The person just unlocked for this call, so they are at the app.
     pub(crate) waited: bool,
+    /// The preset asked for, and what it was when the call arrived.
+    pub(crate) preset: String,
+    pub(crate) ticket: Option<String>,
+    pub(crate) note: Arc<Mutex<Note>>,
 }
 
 tokio::task_local! {
     pub(crate) static CALLER: Caller;
+}
+
+/// Write out the characters a person cannot see: controls (also DEL and C1),
+/// every space but the plain one, and what renders as nothing.
+/// `sanitise_for_prompt` does the rest (bidi and other format characters)
+/// and would drop controls without a trace.
+fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let unseen = c != ' ' && (c.is_control() || c.is_whitespace())
+            || matches!(
+                c,
+                '\u{034F}'
+                    | '\u{17B4}'..='\u{17B5}'
+                    | '\u{180B}'..='\u{180F}'
+                    | '\u{2065}'
+                    | '\u{2800}'
+                    | '\u{E000}'..='\u{F8FF}'
+                    | '\u{FE00}'..='\u{FE0F}'
+                    | '\u{FFF0}'..='\u{FFF8}'
+                    | '\u{E0000}'..='\u{E0FFF}'
+            );
+        if unseen {
+            out.push_str(&format!("\\u{{{:04X}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// A call's query and body as a person reads them.
@@ -391,7 +628,7 @@ pub(crate) fn shown_data(
     let line = |name: &str, json: serde_json::Result<String>| {
         Some(format!(
             "{name}: {}",
-            sanitise_for_prompt(&json.ok()?, usize::MAX)
+            sanitise_for_prompt(&visible(&json.ok()?), usize::MAX)
         ))
     };
     let lines: Vec<String> = [
@@ -451,11 +688,13 @@ async fn ask_in_terminal(peer: Peer<RoleServer>, message: String) -> Option<Answ
     let response = handle.await_response().await;
     cancel.0 = None;
     match response {
-        Ok(ClientResult::ElicitResult(result)) => match result.action {
-            ElicitationAction::Accept => Some(Answer::Once),
-            ElicitationAction::Decline if asked.elapsed() >= PERSON_NEEDS => Some(Answer::Deny),
-            _ => None,
-        },
+        Ok(ClientResult::ElicitResult(result)) if asked.elapsed() >= PERSON_NEEDS => {
+            match result.action {
+                ElicitationAction::Accept => Some(Answer::Once),
+                ElicitationAction::Decline => Some(Answer::Deny),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -464,7 +703,10 @@ async fn ask_in_terminal(peer: Peer<RoleServer>, message: String) -> Option<Answ
 pub(crate) struct AskPerson {
     pub(crate) broker: Arc<Broker>,
     pub(crate) role: String,
+    /// The token the session was opened with, hashed.
+    pub(crate) token_hash: String,
     pub(crate) client: Arc<OnceLock<String>>,
+    pub(crate) windows: Windows,
 }
 
 /// Takes the question off the list however the wait ends, also when the
@@ -481,11 +723,49 @@ impl Drop for Withdraw<'_> {
 impl ApprovalTransport for AskPerson {
     async fn request(&self, req: ApprovalRequest) -> Result<ApprovalDecision> {
         let approvals = &self.broker.approvals;
-        let caller = CALLER.try_with(Clone::clone).ok();
+        let Ok(caller) = CALLER.try_with(Clone::clone) else {
+            return Ok(ApprovalDecision::Denied);
+        };
+        // Also for a call that waited behind another one: nothing may have
+        // changed since it arrived.
+        let now = || {
+            self.broker
+                .ticket(&self.role, Some(&self.token_hash), &req.preset)
+                .filter(|_| self.broker.vault_state() == VaultState::Unlocked)
+        };
+        // Read before the ticket: a change in between ends the window.
+        let epoch = self.broker.epoch();
+        let Some(ticket) = now().filter(|t| Some(t) == caller.ticket.as_ref()) else {
+            return Ok(ApprovalDecision::Denied);
+        };
+        let reused = self
+            .windows
+            .lock()
+            .unwrap()
+            .get(&req.preset)
+            .filter(|(w, _)| {
+                w.ticket == ticket && w.epoch == epoch && w.live(chrono::Utc::now(), Instant::now())
+            })
+            .map(|(_, event)| *event);
+        if let Some(event) = reused {
+            caller.note.lock().unwrap().window = Some(Windowed::Reused(event));
+            return Ok(ApprovalDecision::Approved);
+        }
+
         // `<secret>`, `<secret>.read` or `<secret>.write`.
-        let secret = req.preset.split('.').next().unwrap_or_default();
+        let (secret, scope) = match req.preset.split_once('.') {
+            Some((s, "read")) => (s, Some(Scope::Read)),
+            Some((s, _)) => (s, Some(Scope::Change)),
+            None => (req.preset.as_str(), None),
+        };
+        if let Some(seconds) = approvals.cooling(&self.role, secret) {
+            return Err(WardenError::Executor(format!(
+                "the user did not allow this a moment ago, so agentkeys does not ask again for \
+                 {seconds} s; ask the user before you try again"
+            )));
+        }
         let book = self.broker.book();
-        let terminal = caller.as_ref().filter(|c| {
+        let terminal = Some(&caller).filter(|c| {
             book.role(&self.role).is_some_and(|r| r.terminal)
                 && book.secret(secret).is_some_and(|s| !s.always_ask)
                 // A yes in the terminal must be a yes to all of it.
@@ -494,12 +774,21 @@ impl ApprovalTransport for AskPerson {
                     .supported_elicitation_modes()
                     .contains(&ElicitationMode::Form)
         });
-        let summary = sanitise_for_prompt(&req.summary, MAX_SUMMARY);
-        let data = caller.as_ref().and_then(|c| c.data.as_deref());
+        let summary = sanitise_for_prompt(&visible(&req.summary), usize::MAX);
+        let data = caller.data.as_deref();
         let shown = data.map(|d| cut(d, MAX_DATA));
         let data_cut = shown.as_ref().is_some_and(|(_, cut)| *cut);
         // No window for what was not seen whole.
         let window_seconds = req.window_seconds.filter(|_| !data_cut);
+        let window = window_seconds.map(|seconds| {
+            let lasts = Duration::from_secs(seconds);
+            Window {
+                ticket: ticket.clone(),
+                epoch,
+                until_wall: chrono::Utc::now() + lasts,
+                until_mono: Instant::now() + lasts,
+            }
+        });
 
         let (reply, mut answer) = oneshot::channel();
         let id = approvals.add(
@@ -511,15 +800,20 @@ impl ApprovalTransport for AskPerson {
                 data_cut,
                 data: shown.map(|(text, _)| text),
                 window_seconds,
+                window_scope: scope.filter(|_| window_seconds.is_some()),
                 expires_at: chrono::Utc::now() + ANSWER_WITHIN,
                 in_terminal: terminal.is_some(),
             },
-            Reply::Call(reply),
+            Reply::Call {
+                reply,
+                ticket: ticket.clone(),
+            },
             terminal.is_none_or(|c| c.waited),
         )?;
         let _withdraw = Withdraw(approvals, id);
-        // Locked just now: locking denied what was open before this one.
-        if self.broker.vault_state() != VaultState::Unlocked {
+        // Locked or changed just now: that denied what was open before this
+        // question was.
+        if now().as_ref() != Some(&ticket) {
             return Ok(ApprovalDecision::Denied);
         }
 
@@ -532,35 +826,129 @@ impl ApprovalTransport for AskPerson {
             );
             (c.peer.clone(), message)
         });
+        let taken_back =
+            |d: std::result::Result<Decided, _>| d.unwrap_or((ApprovalDecision::Denied, None));
         let decided = async {
             if let Some((peer, message)) = message {
                 tokio::select! {
                     biased;
                     // The window was first: the terminal's question goes.
-                    decision = &mut answer => return decision.unwrap_or(ApprovalDecision::Denied),
+                    decision = &mut answer => return taken_back(decision),
                     said = ask_in_terminal(peer, message) => match said {
                         // `false` here means the window was first after all.
                         Some(said) => {
-                            approvals.answer(id, said);
+                            approvals.answer_from(id, said, Some(Source::Terminal));
                         }
                         None => approvals.terminal_failed(id),
                     },
                 }
             }
-            answer.await.unwrap_or(ApprovalDecision::Denied)
+            taken_back(answer.await)
         };
-        let decision = tokio::time::timeout(ANSWER_WITHIN, decided)
+        let (decision, source) = tokio::time::timeout(ANSWER_WITHIN, decided)
             .await
-            .unwrap_or(ApprovalDecision::Timeout);
-        Ok(match decision {
-            ApprovalDecision::ApprovedForWindow if window_seconds.is_none() => {
-                ApprovalDecision::Approved
+            .unwrap_or((ApprovalDecision::Timeout, None));
+        caller.note.lock().unwrap().answered = source;
+        match decision {
+            ApprovalDecision::Approved | ApprovalDecision::ApprovedForWindow => {
+                approvals.forgive(&self.role, Some(secret));
+                // Answered after a change: allows this call at most.
+                let unchanged = self.broker.epoch() == epoch && now().as_ref() == Some(&ticket);
+                if decision == ApprovalDecision::ApprovedForWindow
+                    && unchanged
+                    && let Some(window) = window
+                {
+                    caller.note.lock().unwrap().window = Some(Windowed::Opens(
+                        self.windows.clone(),
+                        req.preset.clone(),
+                        window,
+                    ));
+                }
+                // Never `ApprovedForWindow`: the windows are kept here.
+                Ok(ApprovalDecision::Approved)
             }
-            other => other,
-        })
+            ApprovalDecision::Denied if source.is_none() => Ok(ApprovalDecision::Denied),
+            refused => {
+                approvals.struck(&self.role, secret);
+                Ok(refused)
+            }
+        }
     }
 
     fn max_summary_chars(&self) -> usize {
         MAX_SUMMARY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_denial_in_a_row_waits_longer() {
+        let mut c = Cooldowns::default();
+        let mut now = Instant::now();
+        for wait in [5, 15, 60, 300, 300] {
+            c.struck("shop/builder", "github", now);
+            assert_eq!(c.left("shop/builder", "github", now), Some(wait));
+            assert_eq!(c.left("shop/builder", "other", now), None);
+            now += Duration::from_secs(wait);
+            assert_eq!(c.left("shop/builder", "github", now), None);
+        }
+        c.struck("shop/builder", "github", now);
+        c.forgive("shop/builder", Some("github"));
+        assert_eq!(c.left("shop/builder", "github", now), None);
+        c.struck("shop/builder", "github", now);
+        assert_eq!(c.left("shop/builder", "github", now), Some(5));
+        c.forgive("shop/builder", None);
+        assert_eq!(c.left("shop/builder", "github", now), None);
+    }
+
+    #[test]
+    fn roles_have_their_own_limits_and_old_access_requests_go() {
+        let approvals = Arc::new(Approvals::default());
+        let ask =
+            |role: &str, service: &str| approvals.ask_access(role, "c", service, "because", None);
+        for service in ["a", "b", "c"] {
+            ask("shop/builder", service).unwrap();
+        }
+        assert!(ask("shop/builder", "d").is_err());
+        ask("shop/reviewer", "d").unwrap();
+        // However full, an unlock can be asked.
+        let _waiting = approvals.join_unlock("shop/builder", "c").unwrap();
+        let list = approvals.list();
+        assert!(matches!(list[0].kind, PendingKind::Unlock { .. }));
+        assert!(list[1].id < list[2].id);
+
+        approvals.prune(chrono::Utc::now() + chrono::TimeDelta::hours(23));
+        assert_eq!(approvals.list().len(), 5);
+        approvals.prune(chrono::Utc::now() + chrono::TimeDelta::hours(25));
+        assert_eq!(approvals.list().len(), 1);
+    }
+
+    #[test]
+    fn either_clock_ends_a_window() {
+        let (wall, mono) = (chrono::Utc::now(), Instant::now());
+        let second = Duration::from_secs(1);
+        let window = Window {
+            ticket: String::new(),
+            epoch: 0,
+            until_wall: wall + second,
+            until_mono: mono + second,
+        };
+        assert!(window.live(wall, mono));
+        assert!(!window.live(wall + second, mono));
+        assert!(!window.live(wall, mono + second));
+    }
+
+    #[test]
+    fn what_cannot_be_seen_is_written_out() {
+        let body =
+            serde_json::json!({ "a": "x\u{7f}\u{85}\u{9b}\u{a0}\u{3000}\u{fe0f}\u{34f}y z" });
+        let shown = shown_data(None, Some(&body)).unwrap();
+        for code in ["007F", "0085", "009B", "00A0", "3000", "FE0F", "034F"] {
+            assert!(shown.contains(&format!("\\u{{{code}}}")), "{code}: {shown}");
+        }
+        assert!(shown.ends_with("y z\"}"), "{shown}");
     }
 }

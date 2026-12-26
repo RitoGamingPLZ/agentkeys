@@ -2,9 +2,10 @@
 //! no command returns one. A role's token goes out once, when it is made.
 
 use crate::{App, CHANGED, sync_tray, windows};
-use agentkeys_broker::{Answer, Grant, Pending, PendingKind, SecretEntry, VaultState, server};
+use agentkeys_broker::{
+    Activity, Answer, Grant, Pending, PendingKind, SecretEntry, VaultState, server,
+};
 use chrono::{DateTime, Utc};
-use mcp_warden_core::audit::AuditEvent;
 use mcp_warden_core::error::WardenError;
 use mcp_warden_core::secret::Secret;
 use serde::Serialize;
@@ -48,6 +49,9 @@ pub struct Overview {
     secrets: Vec<SecretView>,
     roles: Vec<RoleView>,
     pending: Vec<Pending>,
+    /// Another program had the server's port, and the person has not
+    /// dismissed that.
+    port_warning: bool,
 }
 
 #[tauri::command(async)]
@@ -104,11 +108,12 @@ pub fn overview(app: AppHandle, state: State<'_, App>) -> Overview {
             })
             .collect(),
         pending,
+        port_warning: broker.as_ref().is_some_and(|b| b.port_warning()),
     }
 }
 
 #[tauri::command(async)]
-pub fn activity(state: State<'_, App>) -> Done<Vec<AuditEvent>> {
+pub fn activity(state: State<'_, App>) -> Done<Vec<Activity>> {
     state.broker()?.recent_activity(200).map_err(say)
 }
 
@@ -202,8 +207,15 @@ pub fn set_autostart(app: AppHandle, state: State<'_, App>, on: bool) -> Done {
 }
 
 #[tauri::command(async)]
-pub fn accept_outside_change(app: AppHandle, state: State<'_, App>) -> Done {
-    state.broker()?.accept_outside_change().map_err(say)?;
+pub fn accept_outside_change(app: AppHandle, state: State<'_, App>) -> Done<Vec<String>> {
+    let reconnect = state.broker()?.accept_outside_change().map_err(say)?;
+    changed(&app);
+    Ok(reconnect)
+}
+
+#[tauri::command(async)]
+pub fn dismiss_port_warning(app: AppHandle, state: State<'_, App>) -> Done {
+    state.broker()?.dismiss_port_warning().map_err(say)?;
     changed(&app);
     Ok(())
 }

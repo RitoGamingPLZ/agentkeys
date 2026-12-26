@@ -1,7 +1,7 @@
 //! The two windows. Both exist only while they are needed: with none open,
 //! no web view runs.
 
-use crate::CHANGED;
+use crate::{CHANGED, guard};
 use agentkeys_broker::Broker;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +14,10 @@ const ASK: &str = "ask";
 const KEEP_ASK: Duration = Duration::from_secs(60);
 
 pub fn open_main(app: &AppHandle) {
+    if let Some(why) = guard::blocked() {
+        guard::tell(why);
+        return;
+    }
     let app = app.clone();
     // Never on the main thread's event handler: on Windows, building a web
     // view there waits for itself.
@@ -80,6 +84,9 @@ pub async fn follow_questions(app: AppHandle, broker: Arc<Broker>) {
 /// Above other windows, but without taking the keyboard: what the person is
 /// typing elsewhere must not answer a question.
 fn show_ask(app: &AppHandle) -> bool {
+    if guard::blocked().is_some() {
+        return false;
+    }
     let window = match app.get_webview_window(ASK) {
         Some(w) => {
             let shown = w.show();
@@ -90,7 +97,7 @@ fn show_ask(app: &AppHandle) -> bool {
         }
         None => WebviewWindowBuilder::new(app, ASK, WebviewUrl::App("ask.html".into()))
             .title("agentkeys: an agent asks")
-            .inner_size(460.0, 480.0)
+            .inner_size(460.0, 560.0)
             .resizable(false)
             .maximizable(false)
             .minimizable(false)

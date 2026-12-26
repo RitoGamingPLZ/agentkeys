@@ -57,11 +57,17 @@ win for `broker/` and `app/`):
 - While locked no secret is used and nothing is approved, viewed or changed.
 - The password is typed only in the app's own window: never in a terminal,
   never over MCP.
+- An "allow for a while" is kept by the broker, never by mcp-warden's
+  executor: it holds for one session and preset, only while the preset and
+  token are as approved and until any lock, pause, reset or change. Read and
+  change are one preset only when both are "allow".
+- Just before a key is read the call must still be allowed what it was allowed
+  when it arrived, also after waiting for the person.
 - A question is answered in the app's process. It may also be answered over
   the agent's own MCP session (form elicitation with no fields) when the
   role allows terminal answers, the secret is not `always_ask` and the
   terminal text holds all the data; never
-  over any other network path. A cancel, an error or a decline within a
+  over any other network path. A cancel, an error or any answer within a
   second is not an answer.
 - A call's query and body are shown in the question and never written to
   the audit log or any file.
@@ -69,7 +75,11 @@ win for `broker/` and `app/`):
   refuses any `Origin`.
 - Text from an agent goes into the screens as text, never as HTML, and an
   address an agent suggests is never filled in for the person.
-- A settings file changed outside the app serves nobody until accepted.
+- A settings file changed outside the app, or one that has no password and was
+  not left by a reset, serves nobody until accepted; accepting replaces every
+  role token.
+- The app removes the variables that open its web view to other programs, and
+  opens no window under a WebView2 policy that does.
 - `cargo test --workspace` covers `core/`, `src/` and `broker/`. The app is
   checked with `cargo clippy --manifest-path app/Cargo.toml`.
 

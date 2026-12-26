@@ -35,8 +35,35 @@ impl AppKeychain {
         Ok(Self(()))
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn entry(name: &str) -> Result<Entry> {
         Entry::new(SERVICE, name).map_err(store_error)
+    }
+
+    /// Kept on this computer: the store's default would copy the entry to
+    /// other computers of a domain account.
+    #[cfg(target_os = "windows")]
+    fn entry(name: &str) -> Result<Entry> {
+        let local = std::collections::HashMap::from([("persistence", "Local")]);
+        Entry::new_with_modifiers(SERVICE, name, &local).map_err(store_error)
+    }
+}
+
+/// Only on Windows, and it writes to the account's real credential store:
+/// run by hand with `cargo test -p agentkeys-broker -- --ignored`.
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "writes to the real credential store"]
+    fn entries_stay_on_this_computer() {
+        let kc = AppKeychain::open().unwrap();
+        let name = "test/persistence";
+        kc.set(name, Secret::new("x".into())).unwrap();
+        let attributes = AppKeychain::entry(name).unwrap().get_attributes();
+        kc.delete(name).unwrap();
+        assert_eq!(attributes.unwrap()["persistence"], "Local");
     }
 }
 

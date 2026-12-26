@@ -183,11 +183,11 @@ impl Book {
             let Some(secret) = self.secret(name).filter(|s| reaches(s, &role.project)) else {
                 continue;
             };
-            if grant.read == grant.write {
-                if grant.read != Level::Off {
-                    let methods: Vec<&str> = READ.into_iter().chain(WRITE).collect();
-                    out.push(secret.preset(name.clone(), &methods, grant.read)?);
-                }
+            // One preset for both only when nothing is asked: an "allow for
+            // a while" given for reading must never cover a change.
+            if (grant.read, grant.write) == (Level::Allow, Level::Allow) {
+                let methods: Vec<&str> = READ.into_iter().chain(WRITE).collect();
+                out.push(secret.preset(name.clone(), &methods, Level::Allow)?);
                 continue;
             }
             if grant.read != Level::Off {
