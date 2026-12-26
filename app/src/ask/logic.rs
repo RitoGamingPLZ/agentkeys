@@ -6,13 +6,13 @@ use agentkeys_channel::{Pending, PendingKind};
 
 /// The question on screen and how many wait behind it.
 #[derive(Default)]
-pub struct Queue {
-    pub shown: Option<Pending>,
-    pub more: usize,
+pub(crate) struct Queue {
+    pub(crate) shown: Option<Pending>,
+    pub(crate) more: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Change {
+pub(crate) enum Change {
     /// No question is left.
     Empty,
     /// Another question: everything about the last one is forgotten.
@@ -24,7 +24,7 @@ pub enum Change {
 
 impl Queue {
     /// Take the core's list, which is in the order to show.
-    pub fn take(&mut self, mut pending: Vec<Pending>) -> Change {
+    pub(crate) fn take(&mut self, mut pending: Vec<Pending>) -> Change {
         self.more = pending.len().saturating_sub(1);
         if pending.is_empty() {
             self.shown = None;
@@ -112,7 +112,7 @@ mod tests {
             kind: PendingKind::Role {
                 wanted: wanted.into(),
                 reason: "why".into(),
-                grants: Default::default(),
+                grants: std::collections::BTreeMap::new(),
                 expires_at: chrono::DateTime::UNIX_EPOCH,
             },
             ..call(1)

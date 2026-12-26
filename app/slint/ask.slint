@@ -2,7 +2,10 @@
 // wrote goes into plain `text` properties only: never StyledText or markup.
 
 import { LineEdit, Palette } from "std-widgets.slint";
-import { Look, Icons, Icon, Mark, Button, Link, Words, Small, Heading, Code, Noted, ReadBox } from "theme.slint";
+import { Look, Icons, Mark, Button, Link, Words, Small, Heading, Code, Noted, ReadBox } from "theme.slint";
+
+export enum AskKind { none, call, role, access, unlock }
+export enum AskAnswer { once, window, always, deny }
 
 export component Ask inherits Window {
     title: "agentkeys: an agent asks";
@@ -17,8 +20,7 @@ export component Ask inherits Window {
     in-out property <int> shows;
     background: root.first-draw(root.shows) ? transparent : Look.surface;
 
-    /// "call", "role", "access", "unlock" or nothing.
-    in property <string> kind;
+    in property <AskKind> kind;
     in property <string> heading;
     in property <string> asker;
     // The role asked for and the role of the agent that asks.
@@ -40,6 +42,8 @@ export component Ask inherits Window {
     in property <bool> seen;
     in property <bool> allow-on;
     in property <string> error;
+    // The password field, so that the program can empty it.
+    in-out property <string> typed;
 
     // No window frame around it: it has its own close button and border.
     in property <bool> bare;
@@ -51,7 +55,7 @@ export component Ask inherits Window {
     out property <length> across: box.across;
     out property <length> offset: box.offset;
     callback looked;
-    callback answer(string);
+    callback answer(AskAnswer);
     callback unlock-with(string);
     callback show-main;
 
@@ -70,7 +74,7 @@ export component Ask inherits Window {
     keys := FocusScope {
         // On the layer surface a click anywhere brings the keyboard: it must not
         // take it from the password field.
-        focus-on-click: !(root.bare && root.kind == "unlock");
+        focus-on-click: !(root.bare && root.kind == AskKind.unlock);
         key-pressed(e) => { return box.key(e.text) ? accept : reject; }
 
         VerticalLayout {
@@ -79,18 +83,7 @@ export component Ask inherits Window {
                 padding-left: 20px;
                 padding-right: 20px;
                 spacing: 8px;
-                Rectangle {
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 5px;
-                    background: #0f6cbd;
-                    Icon {
-                        width: 14px;
-                        height: 14px;
-                        stroke: white;
-                        commands: "M10 13 a3.5 3.5 0 1 1 -7 0 a3.5 3.5 0 0 1 7 0 Z M9 10.5 L17 2.5 M14.5 5 L17 7.5 M12 7.5 L14 9.5";
-                    }
-                }
+                Mark { size: 22px; }
                 Text { text: "agentkeys"; color: Look.ink; font-weight: 600; vertical-alignment: center; }
                 Rectangle { }
                 if root.more > 0: Text {
@@ -114,40 +107,40 @@ export component Ask inherits Window {
                 quiet: true;
                 label: "The question";
                 seen: root.seen;
-                gated: root.kind == "call" || root.kind == "role";
+                gated: root.kind == AskKind.call || root.kind == AskKind.role;
                 pad-x: 20px;
                 pad-y: 14px;
                 looked => { root.looked(); }
 
-                if root.kind != "": Words { text: root.heading; font-size: 20px; font-weight: 600; }
+                if root.kind != AskKind.none: Words { text: root.heading; font-size: 20px; font-weight: 600; }
                 // A role question's heading says who asks.
-                if root.kind != "" && root.kind != "role": HorizontalLayout {
+                if root.kind != AskKind.none && root.kind != AskKind.role: HorizontalLayout {
                     spacing: 4px;
                     Text { text: "Asked by"; color: Look.ink; vertical-alignment: top; }
                     Words { text: root.asker; font-weight: 600; horizontal-stretch: 1; }
                 }
 
-                if root.kind == "call": Heading { text: "Request"; }
-                if root.kind == "call": Code { text: root.summary; family: root.mono; }
-                if root.kind == "call" && !root.has-data: Small { text: "No data is sent with this call."; }
-                if root.kind == "call" && root.has-data: Heading { text: "Data being sent"; }
-                if root.kind == "call" && root.has-data && root.data-cut: Noted {
+                if root.kind == AskKind.call: Heading { text: "Request"; }
+                if root.kind == AskKind.call: Code { text: root.summary; label: "Request"; family: root.mono; }
+                if root.kind == AskKind.call && !root.has-data: Small { text: "No data is sent with this call."; }
+                if root.kind == AskKind.call && root.has-data: Heading { text: "Data being sent"; }
+                if root.kind == AskKind.call && root.has-data && root.data-cut: Noted {
                     // Above the data, where it is seen without scrolling.
                     text: "Only the first part is shown here. All of it is sent.";
                     color: Look.warn;
-                    commands: "M10 3 L18 17 L2 17 Z M10 8.5 L10 12.5 M10 14.5 L10 15.2";
+                    commands: Icons.warn;
                 }
-                if root.kind == "call" && root.has-data: Code { text: root.payload; family: root.mono; }
+                if root.kind == AskKind.call && root.has-data: Code { text: root.payload; label: "Data being sent"; family: root.mono; }
 
-                if root.kind == "access" || root.kind == "role": Heading { text: "The agent says why"; }
-                if root.kind == "access" || root.kind == "role": Code { text: root.payload; family: root.mono; }
-                if root.kind == "role": Heading { text: "What " + root.wanted + " may do"; }
-                if root.kind == "role": Words { text: root.summary; }
-                if root.kind == "access" && root.summary != "": Heading { text: "Address the agent gave"; }
-                if root.kind == "access" && root.summary != "": Code { text: root.summary; family: root.mono; }
-                if root.kind == "access" && root.summary != "": Small { text: "Check this address yourself before you use it."; }
+                if root.kind == AskKind.access || root.kind == AskKind.role: Heading { text: "The agent says why"; }
+                if root.kind == AskKind.access || root.kind == AskKind.role: Code { text: root.payload; label: "The agent says why"; family: root.mono; }
+                if root.kind == AskKind.role: Heading { text: "What " + root.wanted + " may do"; }
+                if root.kind == AskKind.role: Words { text: root.summary; }
+                if root.kind == AskKind.access && root.summary != "": Heading { text: "Address the agent gave"; }
+                if root.kind == AskKind.access && root.summary != "": Code { text: root.summary; label: "Address the agent gave"; family: root.mono; }
+                if root.kind == AskKind.access && root.summary != "": Small { text: "Check this address yourself before you use it."; }
 
-                if root.kind == "unlock": VerticalLayout {
+                if root.kind == AskKind.unlock: VerticalLayout {
                     spacing: 6px;
                     property <int> tick: root.focus-tick;
                     changed tick => { pw.focus(); }
@@ -156,13 +149,14 @@ export component Ask inherits Window {
                     Words { text: "Password"; font-weight: 600; }
                     if root.bare: Small { text: "Click this window to type, Esc to give the keyboard back. Until you click, your typing goes where it went before."; }
                     pw := LineEdit {
+                        text <=> root.typed;
                         input-type: password;
                         accessible-label: "Password";
                         accepted => { submit.clicked(); }
                     }
-                    if root.error != "": Words { text: root.error; color: Look.bad; }
+                    if root.error != "": Words { text: root.error; color: Look.bad; accessible-live-region: assertive; }
                     HorizontalLayout {
-                        Button { text: "Deny"; clicked => { root.answer("deny"); } }
+                        Button { text: "Deny"; clicked => { pw.text = ""; root.answer(AskAnswer.deny); } }
                         Rectangle { }
                         submit := Button {
                             text: "Unlock";
@@ -178,7 +172,7 @@ export component Ask inherits Window {
                     }
                     HorizontalLayout {
                         alignment: start;
-                        Link { text: "Forgot password?"; clicked => { root.show-main(); } }
+                        Link { text: "Forgot password?"; clicked => { pw.text = ""; root.show-main(); } }
                     }
                 }
             }
@@ -193,55 +187,55 @@ export component Ask inherits Window {
                     padding-top: 8px;
                     padding-bottom: 14px;
                     spacing: 8px;
-                    if root.kind == "call" && root.in-terminal: Noted {
+                    if root.kind == AskKind.call && root.in-terminal: Noted {
                         text: "You can also answer this in the agent's terminal.";
                         color: Look.ink;
-                        commands: "M10 17.5 a7.5 7.5 0 1 1 0 -15 a7.5 7.5 0 0 1 0 15 Z M10 9 L10 13.5 M10 6 L10 6.8";
+                        commands: Icons.info;
                     }
                     if root.countdown != "": Small { text: root.countdown; }
-                    if root.kind == "call": HorizontalLayout {
+                    if root.kind == AskKind.call: HorizontalLayout {
                         spacing: 8px;
-                        Button { text: "Deny"; enabled: !root.busy; clicked => { root.answer("deny"); } }
+                        Button { text: "Deny"; enabled: !root.busy; clicked => { root.answer(AskAnswer.deny); } }
                         Rectangle { }
                         if root.minutes > 0: Button {
                             text: "Allow for " + root.minutes + " min";
                             enabled: root.allow-on;
-                            clicked => { root.answer("window"); }
+                            clicked => { root.answer(AskAnswer.window); }
                         }
                         Button {
                             text: "Allow once";
                             primary: true;
                             enabled: root.allow-on;
-                            clicked => { root.answer("once"); }
+                            clicked => { root.answer(AskAnswer.once); }
                         }
                     }
-                    if root.kind == "call" && root.scope-line != "": Small {
+                    if root.kind == AskKind.call && root.scope-line != "": Small {
                         text: root.scope-line;
                         horizontal-alignment: right;
                     }
-                    if root.kind == "role": HorizontalLayout {
+                    if root.kind == AskKind.role: HorizontalLayout {
                         spacing: 8px;
-                        Button { text: "Deny"; enabled: !root.busy; clicked => { root.answer("deny"); } }
+                        Button { text: "Deny"; enabled: !root.busy; clicked => { root.answer(AskAnswer.deny); } }
                         Rectangle { }
                         Button {
                             text: "Always for " + root.role;
                             elides: true;
                             enabled: root.allow-on;
-                            clicked => { root.answer("always"); }
+                            clicked => { root.answer(AskAnswer.always); }
                         }
                         Button {
                             text: "This session only";
                             primary: true;
                             enabled: root.allow-on;
-                            clicked => { root.answer("once"); }
+                            clicked => { root.answer(AskAnswer.once); }
                         }
                     }
-                    if root.kind == "role": Small {
+                    if root.kind == AskKind.role: Small {
                         text: "Always: every session with this role's token gets it.";
                         horizontal-alignment: right;
                     }
-                    if root.kind == "access": HorizontalLayout {
-                        Button { text: "Dismiss"; enabled: !root.busy; clicked => { root.answer("deny"); } }
+                    if root.kind == AskKind.access: HorizontalLayout {
+                        Button { text: "Dismiss"; enabled: !root.busy; clicked => { root.answer(AskAnswer.deny); } }
                         Rectangle { }
                         Button { text: "Add secret"; primary: true; clicked => { root.show-main(); } }
                     }

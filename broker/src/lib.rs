@@ -22,6 +22,7 @@ pub use vault::{Kdf, VaultState};
 
 /// The account's own agentkeys data folder, derived from the OS rather than
 /// environment variables so a caller cannot redirect it.
+#[must_use]
 pub fn default_data_dir() -> Option<std::path::PathBuf> {
     let warden = mcp_warden::osenv::account_config_dir()?;
     // Windows: `<Roaming>\mcp-warden\mcp-warden\config`.
@@ -32,8 +33,10 @@ pub fn default_data_dir() -> Option<std::path::PathBuf> {
 /// Bytes as lowercase hex.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
 }

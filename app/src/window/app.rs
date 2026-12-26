@@ -5,8 +5,11 @@
 use crate::model::{self, Grant, Level, Offered, Overview, SERVICES, SendAs};
 use crate::shared::gate::{self, ANSWER_DELAY, Gate};
 use crate::shared::text::{self, block, line};
-use crate::{Again, ConnectForm, EventRow, Focus, GrantRow, Main, Notice, RoleForm, RoleRow};
-use crate::{AlsoRow, SecretForm, SecretRow, SessionRow, Ui};
+use crate::{
+    Again, AlsoRow, ConnectForm, EventRow, Focus, GrantRow, Main, Notice, NoticeAction, NoticeKind,
+};
+use crate::{OpenKind, PanelKind, RoleForm, RoleRow, Screen, SessionRow, Tab, ToolbarAction};
+use crate::{SecretForm, SecretRow, Ui};
 use agentkeys_channel::{Answer, Auth, Command, Hidden, Pending, PendingKind, Scope};
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -15,13 +18,18 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use zeroize::Zeroize;
 
 /// What to do with what the core said.
-pub type Then = Box<dyn FnOnce(&mut App, Result<Value, String>) + std::marker::Send>;
+pub(crate) type Then = Box<dyn FnOnce(&mut App, Result<Value, String>) + Send>;
 
 /// Sends a command to the core; `Then` runs later on the window's thread.
-pub type Backend = Box<dyn Fn(Command, Then)>;
+pub(crate) type Backend = Box<dyn Fn(Command, Then)>;
+
+/// The height of a list's headings and the line under them.
+const HEADINGS: f32 = 40.0;
+
+/// What a list says when it has no rows (title and text), and its height.
+type Listed = ((&'static str, &'static str), f32);
 
 /// The state of one open question on screen.
 struct Question {
@@ -32,12 +40,12 @@ struct Question {
     offset: f32,
 }
 
-pub struct App {
+pub(crate) struct App {
     ui: slint::Weak<Main>,
     backend: Backend,
-    pub now: Box<dyn Fn() -> Instant>,
+    pub(crate) now: Box<dyn Fn() -> Instant>,
     /// The time of day, for the countdowns and the lock time.
-    pub wall: Box<dyn Fn() -> chrono::DateTime<Utc>>,
+    pub(crate) wall: Box<dyn Fn() -> chrono::DateTime<Utc>>,
     overview: Option<Overview>,
     events: Vec<model::Event>,
     /// Counts the lists asked for: only the newest reply counts.
@@ -78,15 +86,15 @@ pub struct App {
     clock: Rc<Timer>,
     expiry: Rc<Timer>,
     /// How often something on screen was written; a test reads it.
-    pub writes: u64,
+    pub(crate) writes: u64,
 }
 
 thread_local! {
-    pub static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    pub(crate) static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` on the app. A callback that comes while it is at work runs after.
-pub fn with(f: impl FnOnce(&mut App, Main) + 'static) {
+pub(crate) fn with(f: impl FnOnce(&mut App, Main) + 'static) {
     APP.with(|app| {
         if let Ok(mut app) = app.try_borrow_mut() {
             if let Some(app) = app.as_mut()
@@ -162,9 +170,104 @@ macro_rules! put {
     }};
 }
 
+/// The notice of a question about a call; `None` for any other question.
+fn build_call_notice(
+    q: &Pending,
+    state: &Question,
+    now: Instant,
+    wall: &dyn Fn() -> chrono::DateTime<Utc>,
+) -> Option<Notice> {
+    let PendingKind::Call {
+        secret,
+        summary,
+        data,
+        data_cut,
+        window_seconds,
+        window_scope,
+        expires_at,
+        in_terminal,
+    } = &q.kind
+    else {
+        return None;
+    };
+    let offered = window_seconds.filter(|s| *s > 0);
+    Some(Notice {
+        key: model::question_key(q).into(),
+        kind: NoticeKind::Call,
+        asker: model::asker(q).into(),
+        secret: line(secret).into(),
+        summary: block(summary).into(),
+        data: block(data.as_deref().unwrap_or("")).into(),
+        has_data: data.is_some(),
+        data_cut: *data_cut,
+        minutes: offered.map_or(0, |s| i32::try_from(text::minutes(s)).unwrap_or(i32::MAX)),
+        scope_line: offered
+            .map(|s| text::scope_line(s, *window_scope, secret))
+            .unwrap_or_default()
+            .into(),
+        countdown: text::countdown(*expires_at, wall()).into(),
+        in_terminal: *in_terminal,
+        seen: state.gate.seen(),
+        allow: !state.sent && state.gate.may_allow(now),
+        sent: state.sent,
+        ..Default::default()
+    })
+}
+
+/// The notice of a question for another role; `None` for any other question.
+fn build_role_notice(
+    q: &Pending,
+    state: &Question,
+    now: Instant,
+    wall: &dyn Fn() -> chrono::DateTime<Utc>,
+) -> Option<Notice> {
+    let PendingKind::Role {
+        wanted,
+        reason,
+        grants,
+        expires_at,
+    } = &q.kind
+    else {
+        return None;
+    };
+    Some(Notice {
+        key: model::question_key(q).into(),
+        kind: NoticeKind::Role,
+        asker: model::asker(q).into(),
+        secret: line(wanted).into(),
+        role: line(&q.role).into(),
+        summary: text::gives(grants).into(),
+        data: block(reason).into(),
+        countdown: text::countdown(*expires_at, wall()).into(),
+        seen: state.gate.seen(),
+        allow: !state.sent && state.gate.may_allow(now),
+        sent: state.sent,
+        ..Default::default()
+    })
+}
+
+/// The notice of a question for access; `None` for any other question.
+fn build_access_notice(q: &Pending, o: &Overview) -> Option<Notice> {
+    let PendingKind::Access {
+        service, reason, ..
+    } = &q.kind
+    else {
+        return None;
+    };
+    Some(Notice {
+        key: model::question_key(q).into(),
+        kind: NoticeKind::Access,
+        asker: model::asker(q).into(),
+        secret: line(service).into(),
+        data: block(reason).into(),
+        has_role: o.roles.iter().any(|r| r.id == q.role),
+        ..Default::default()
+    })
+}
+
 impl App {
-    pub fn new(ui: &Main, backend: Backend) -> App {
-        let app = App {
+    pub(crate) fn new(ui: &Main, backend: Backend) -> Self {
+        let app = Self {
             ui: ui.as_weak(),
             backend,
             now: Box::new(Instant::now),
@@ -221,7 +324,7 @@ impl App {
     fn call(
         &self,
         command: Command,
-        then: impl FnOnce(&mut App, Result<Value, String>) + std::marker::Send + 'static,
+        then: impl FnOnce(&mut Self, Result<Value, String>) + Send + 'static,
     ) {
         (self.backend)(command, Box::new(then));
     }
@@ -231,7 +334,7 @@ impl App {
     }
 
     /// Ask what there is now.
-    pub fn refresh(&mut self) {
+    pub(crate) fn refresh(&mut self) {
         self.asked += 1;
         let asked = self.asked;
         self.call(Command::Overview {}, move |app, said| {
@@ -262,7 +365,7 @@ impl App {
             // The activity is not part of the overview.
             if self
                 .ui()
-                .is_some_and(|ui| ui.global::<Ui>().get_tab() == "activity")
+                .is_some_and(|ui| ui.global::<Ui>().get_tab() == Tab::Activity)
             {
                 self.fetch_events();
             }
@@ -273,7 +376,7 @@ impl App {
     }
 
     /// The window was opened for an access request.
-    pub fn open_for(&mut self, question: Option<u64>) {
+    pub(crate) fn open_for(&mut self, question: Option<u64>) {
         self.asked_for = question;
     }
 
@@ -290,7 +393,7 @@ impl App {
         };
         let wanted = self.asked_for.filter(|id| open(*id));
         self.asked_for = None;
-        if wanted.is_some() && ui.global::<Ui>().get_panel() == "" {
+        if wanted.is_some() && ui.global::<Ui>().get_panel() == PanelKind::None {
             self.open_secret("", wanted, "cmd:add");
         }
     }
@@ -312,7 +415,7 @@ impl App {
 
     /// A computer that slept may have passed the lock time, and a click that
     /// brings the window forward must not approve anything.
-    pub fn came_forward(&mut self) {
+    pub(crate) fn came_forward(&mut self) {
         self.arm();
         let passed = self
             .overview
@@ -327,13 +430,12 @@ impl App {
     fn draw_locked(&mut self) {
         let Some(ui) = self.ui() else { return };
         let Some(o) = &self.overview else { return };
-        let base = if !o.ready {
-            "problem"
-        } else {
-            o.vault.as_str()
+        let screen = match o.vault.as_str() {
+            "new" if o.ready => Screen::New,
+            "locked" if o.ready => Screen::Locked,
+            _ => Screen::Problem,
         };
-        let screen = SharedString::from(base);
-        let problem = SharedString::from(text::line(&model::problem_text(o)));
+        let problem = SharedString::from(line(&model::problem_text(o)));
         let waiting = if o
             .pending
             .iter()
@@ -355,7 +457,8 @@ impl App {
         // A change elsewhere must not wipe what the person is typing, nor
         // leave the reset screens.
         let now = state.get_screen();
-        if now != screen && !(screen == "locked" && now.starts_with("reset")) {
+        let resetting = matches!(now, Screen::Reset1 | Screen::Reset2);
+        if now != screen && !(screen == Screen::Locked && resetting) {
             self.writes += 1;
             self.clear();
             state.set_screen(screen);
@@ -392,10 +495,10 @@ impl App {
             return;
         };
         let state = ui.global::<Ui>();
-        if state.get_screen() != "app" {
+        if state.get_screen() != Screen::App {
             self.writes += 1;
             self.clear();
-            state.set_screen("app".into());
+            state.set_screen(Screen::App);
         }
         put!(
             self,
@@ -410,7 +513,7 @@ impl App {
             state,
             get_unlock_minutes,
             set_unlock_minutes,
-            o.unlock_minutes as i32
+            i32::try_from(o.unlock_minutes).unwrap_or(i32::MAX)
         );
         put!(self, state, get_autostart, set_autostart, o.autostart);
         put!(
@@ -418,14 +521,14 @@ impl App {
             state,
             get_folder,
             set_folder,
-            SharedString::from(text::line(&o.folder))
+            SharedString::from(line(&o.folder))
         );
         put!(
             self,
             state,
             get_address,
             set_address,
-            SharedString::from(text::line(&o.url))
+            SharedString::from(line(&o.url))
         );
         let version = format!("agentkeys {}, built on mcp-warden (Apache-2.0)", o.version);
         put!(
@@ -439,11 +542,11 @@ impl App {
         self.draw_list();
         self.draw_notices();
         // Also under an open panel; what is chosen in its grants stays.
-        if state.get_panel() == "role" {
+        if state.get_panel() == PanelKind::Role {
             self.draw_role_extras();
         }
         // The row under the keyboard may have moved.
-        if state.get_panel() == ""
+        if state.get_panel() == PanelKind::None
             && (focused.starts_with("secret:") || focused.starts_with("role:"))
         {
             ui.global::<Focus>().set_want(focused);
@@ -451,6 +554,10 @@ impl App {
     }
 
     /// The list of the tab on screen.
+    #[expect(
+        clippy::float_cmp,
+        reason = "the list's height is written only when it is another"
+    )]
     fn draw_list(&mut self) {
         let Some(ui) = self.ui() else { return };
         let Some(o) = self.open_vault().cloned() else {
@@ -458,101 +565,12 @@ impl App {
         };
         let state = ui.global::<Ui>();
         let search = state.get_search().to_string();
-        let mut empty = ("", "");
-        // The headings and the line under them.
-        let mut height = 40.0;
-        match state.get_tab().as_str() {
-            "secrets" => {
-                let rows: Vec<SecretRow> = model::found_secrets(&o, &search)
-                    .into_iter()
-                    .map(|s| {
-                        let used = model::used_by(&o.roles, &s.name);
-                        SecretRow {
-                            name: line(&s.name).into(),
-                            description: line(&s.description).into(),
-                            no_value: s.has_value == Some(false),
-                            always_ask: s.always_ask,
-                            scope: line(s.project.as_deref().unwrap_or("Global")).into(),
-                            address: line(&s.base_url).into(),
-                            used_by: if used.is_empty() {
-                                "No role yet".into()
-                            } else {
-                                line(&used.join(", ")).into()
-                            },
-                        }
-                    })
-                    .collect();
-                if o.secrets.is_empty() {
-                    empty = (
-                        "No secrets yet",
-                        "Start here: add a key with \"Add secret\". Then make a role in Roles and connect your agent to it.",
-                    );
-                } else if rows.is_empty() {
-                    empty = ("Nothing found", "No secret matches your search.");
-                }
-                height += rows
-                    .iter()
-                    .map(|r| {
-                        let sub = r.no_value || r.always_ask || !r.description.is_empty();
-                        if sub { 54.0 } else { 37.0 }
-                    })
-                    .sum::<f32>();
-                self.writes += sync(&self.secrets, rows, |r| r.name.clone());
-            }
-            "roles" => {
-                let now = (self.wall)();
-                let rows: Vec<RoleRow> = model::found_roles(&o, &search)
-                    .into_iter()
-                    .map(|r| RoleRow {
-                        id: line(&r.id).into(),
-                        name: line(&r.name).into(),
-                        project: line(&r.project).into(),
-                        access: line(&model::role_access(r)).into(),
-                        terminal: r.terminal,
-                        connected: model::connected_line(&model::sessions_of(&o, &r.id), now)
-                            .into(),
-                    })
-                    .collect();
-                if o.roles.is_empty() {
-                    empty = (
-                        "No roles yet",
-                        "A role says which keys an agent may use. Example: project shop, role builder.",
-                    );
-                } else if rows.is_empty() {
-                    empty = ("Nothing found", "No role matches your search.");
-                }
-                height += 54.0 * rows.len() as f32;
-                self.writes += sync(&self.roles, rows, |r| r.id.clone());
-            }
-            "activity" => {
-                let rows: Vec<EventRow> = self
-                    .events
-                    .iter()
-                    .map(|e| {
-                        let [time, role, client, secret, call, decision] =
-                            model::event_row(e).map(SharedString::from);
-                        EventRow {
-                            time,
-                            role,
-                            client,
-                            secret,
-                            call,
-                            decision,
-                        }
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    empty = ("Nothing yet", "No agent has used a secret.");
-                }
-                if self.event_rows.row_count() != rows.len()
-                    || self.event_rows.iter().zip(&rows).any(|(a, b)| a != *b)
-                {
-                    self.writes += 1;
-                    self.event_rows.set_vec(rows);
-                }
-            }
-            _ => {}
-        }
+        let (empty, height) = match state.get_tab() {
+            Tab::Secrets => self.draw_secrets_list(&o, &search),
+            Tab::Roles => self.draw_roles_list(&o, &search),
+            Tab::Activity => self.draw_events_list(),
+            Tab::Settings => (("", ""), HEADINGS),
+        };
         put!(self, state, get_list_height, set_list_height, height);
         put!(
             self,
@@ -568,6 +586,108 @@ impl App {
             set_empty_text,
             SharedString::from(empty.1)
         );
+    }
+
+    fn draw_secrets_list(&mut self, o: &Overview, search: &str) -> Listed {
+        let mut empty = ("", "");
+        let rows: Vec<SecretRow> = model::found_secrets(o, search)
+            .into_iter()
+            .map(|s| {
+                let used = model::used_by(&o.roles, &s.name);
+                SecretRow {
+                    name: line(&s.name).into(),
+                    description: line(&s.description).into(),
+                    no_value: s.has_value == Some(false),
+                    always_ask: s.always_ask,
+                    scope: line(s.project.as_deref().unwrap_or("Global")).into(),
+                    address: line(&s.base_url).into(),
+                    used_by: if used.is_empty() {
+                        "No role yet".into()
+                    } else {
+                        line(&used.join(", ")).into()
+                    },
+                }
+            })
+            .collect();
+        if o.secrets.is_empty() {
+            empty = (
+                "No secrets yet",
+                "Start here: add a key with \"Add secret\". Then make a role in Roles and connect your agent to it.",
+            );
+        } else if rows.is_empty() {
+            empty = ("Nothing found", "No secret matches your search.");
+        }
+        let height = HEADINGS
+            + rows
+                .iter()
+                .map(|r| {
+                    let sub = r.no_value || r.always_ask || !r.description.is_empty();
+                    if sub { 54.0 } else { 37.0 }
+                })
+                .sum::<f32>();
+        self.writes += sync(&self.secrets, rows, |r| r.name.clone());
+        (empty, height)
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "far fewer rows than an f32 counts exactly"
+    )]
+    fn draw_roles_list(&mut self, o: &Overview, search: &str) -> Listed {
+        let mut empty = ("", "");
+        let now = (self.wall)();
+        let rows: Vec<RoleRow> = model::found_roles(o, search)
+            .into_iter()
+            .map(|r| RoleRow {
+                id: line(&r.id).into(),
+                name: line(&r.name).into(),
+                project: line(&r.project).into(),
+                access: line(&model::role_access(r)).into(),
+                terminal: r.terminal,
+                connected: model::connected_line(&model::sessions_of(o, &r.id), now).into(),
+            })
+            .collect();
+        if o.roles.is_empty() {
+            empty = (
+                "No roles yet",
+                "A role says which keys an agent may use. Example: project shop, role builder.",
+            );
+        } else if rows.is_empty() {
+            empty = ("Nothing found", "No role matches your search.");
+        }
+        let height = HEADINGS + 54.0 * rows.len() as f32;
+        self.writes += sync(&self.roles, rows, |r| r.id.clone());
+        (empty, height)
+    }
+
+    fn draw_events_list(&mut self) -> Listed {
+        let mut empty = ("", "");
+        let rows: Vec<EventRow> = self
+            .events
+            .iter()
+            .map(|e| {
+                let [time, role, client, secret, call, decision] =
+                    model::event_row(e).map(SharedString::from);
+                EventRow {
+                    time,
+                    role,
+                    client,
+                    secret,
+                    call,
+                    decision,
+                }
+            })
+            .collect();
+        if rows.is_empty() {
+            empty = ("Nothing yet", "No agent has used a secret.");
+        }
+        if self.event_rows.row_count() != rows.len()
+            || self.event_rows.iter().zip(&rows).any(|(a, b)| a != *b)
+        {
+            self.writes += 1;
+            self.event_rows.set_vec(rows);
+        }
+        (empty, HEADINGS)
     }
 
     fn fetch_events(&mut self) {
@@ -593,127 +713,39 @@ impl App {
             return;
         };
         let mut out: Vec<Notice> = Vec::new();
-        let banner = |key: &str, text: &str| Notice {
-            key: key.into(),
-            kind: key.into(),
-            text: text.into(),
-            ..Default::default()
-        };
-        if !self.failure.is_empty() {
-            out.push(banner("failure", &line(&self.failure)));
-        }
-        if let Some(problem) = &o.problem {
-            out.push(banner("problem", &line(problem)));
-        }
-        if o.paused {
-            out.push(banner(
-                "paused",
-                "All agents are paused. They get nothing until you resume.",
-            ));
-        }
-        if o.port_warning {
-            out.push(banner("port", ""));
-        }
-        if o.changed_outside {
-            out.push(banner("outside", ""));
-        }
-        let again: Vec<Again> = self
-            .reconnect
-            .iter()
-            .filter(|id| o.roles.iter().any(|r| r.id == **id))
-            .map(|id| Again {
-                id: line(id).into(),
-                done: self.reconnected.contains(id),
-            })
-            .collect();
-        if !again.is_empty() {
-            out.push(banner("reconnect", ""));
-        }
-        self.writes += sync(&self.again, again, |a| a.id.clone());
+        self.push_system_banners(&o, &mut out);
 
         let now = (self.now)();
         let open: HashSet<String> = model::questions(&o).map(model::question_key).collect();
         self.questions.retain(|k, _| open.contains(k));
         let mut counting = false;
         for q in model::questions(&o) {
-            let key = model::question_key(q);
             let state = self
                 .questions
-                .entry(key.clone())
+                .entry(model::question_key(q))
                 .or_insert_with(|| Question {
                     gate: Gate::new(now),
                     sent: false,
                     offset: 0.0,
                 });
-            let asker = model::asker(q).into();
             match &q.kind {
-                PendingKind::Call {
-                    secret,
-                    summary,
-                    data,
-                    data_cut,
-                    window_seconds,
-                    window_scope,
-                    expires_at,
-                    in_terminal,
-                } => {
-                    counting = true;
-                    let offered = window_seconds.filter(|s| *s > 0);
-                    out.push(Notice {
-                        key: key.into(),
-                        kind: "call".into(),
-                        asker,
-                        secret: line(secret).into(),
-                        summary: block(summary).into(),
-                        data: block(data.as_deref().unwrap_or("")).into(),
-                        has_data: data.is_some(),
-                        data_cut: *data_cut,
-                        minutes: offered.map_or(0, |s| text::minutes(s) as i32),
-                        scope_line: offered
-                            .map(|s| text::scope_line(s, *window_scope, secret))
-                            .unwrap_or_default()
-                            .into(),
-                        countdown: text::countdown(*expires_at, (self.wall)()).into(),
-                        in_terminal: *in_terminal,
-                        seen: state.gate.seen(),
-                        allow: !state.sent && state.gate.may_allow(now),
-                        sent: state.sent,
-                        ..Default::default()
-                    });
+                PendingKind::Call { .. } => {
+                    if let Some(notice) = build_call_notice(q, state, now, &self.wall) {
+                        counting = true;
+                        out.push(notice);
+                    }
                 }
-                PendingKind::Role {
-                    wanted,
-                    reason,
-                    grants,
-                    expires_at,
-                } => {
-                    counting = true;
-                    out.push(Notice {
-                        key: key.into(),
-                        kind: "role".into(),
-                        asker,
-                        secret: line(wanted).into(),
-                        role: line(&q.role).into(),
-                        summary: text::gives(grants).into(),
-                        data: block(reason).into(),
-                        countdown: text::countdown(*expires_at, (self.wall)()).into(),
-                        seen: state.gate.seen(),
-                        allow: !state.sent && state.gate.may_allow(now),
-                        sent: state.sent,
-                        ..Default::default()
-                    });
+                PendingKind::Role { .. } => {
+                    if let Some(notice) = build_role_notice(q, state, now, &self.wall) {
+                        counting = true;
+                        out.push(notice);
+                    }
                 }
-                PendingKind::Access {
-                    service, reason, ..
-                } => out.push(Notice {
-                    key: key.into(),
-                    kind: "access".into(),
-                    asker,
-                    secret: line(service).into(),
-                    data: block(reason).into(),
-                    has_role: o.roles.iter().any(|r| r.id == q.role),
-                    ..Default::default()
-                }),
+                PendingKind::Access { .. } => {
+                    if let Some(notice) = build_access_notice(q, &o) {
+                        out.push(notice);
+                    }
+                }
                 PendingKind::Unlock { .. } => {}
             }
         }
@@ -732,6 +764,48 @@ impl App {
                     with(|app, _| app.tick());
                 });
         }
+    }
+
+    /// The banners above the questions, and the roles to connect again.
+    fn push_system_banners(&mut self, o: &Overview, out: &mut Vec<Notice>) {
+        let banner = |kind: NoticeKind, key: &str, text: &str| Notice {
+            key: key.into(),
+            kind,
+            text: text.into(),
+            ..Default::default()
+        };
+        if !self.failure.is_empty() {
+            out.push(banner(NoticeKind::Failure, "failure", &line(&self.failure)));
+        }
+        if let Some(problem) = &o.problem {
+            out.push(banner(NoticeKind::Problem, "problem", &line(problem)));
+        }
+        if o.paused {
+            out.push(banner(
+                NoticeKind::Paused,
+                "paused",
+                "All agents are paused. They get nothing until you resume.",
+            ));
+        }
+        if o.port_warning {
+            out.push(banner(NoticeKind::Port, "port", ""));
+        }
+        if o.changed_outside {
+            out.push(banner(NoticeKind::Outside, "outside", ""));
+        }
+        let again: Vec<Again> = self
+            .reconnect
+            .iter()
+            .filter(|id| o.roles.iter().any(|r| r.id == **id))
+            .map(|id| Again {
+                id: line(id).into(),
+                done: self.reconnected.contains(id),
+            })
+            .collect();
+        if !again.is_empty() {
+            out.push(banner(NoticeKind::Reconnect, "reconnect", ""));
+        }
+        self.writes += sync(&self.again, again, |a| a.id.clone());
     }
 
     /// The countdowns.
@@ -794,7 +868,7 @@ impl App {
             let Some(q) = self.questions.get(n.key.as_str()) else {
                 continue;
             };
-            if n.kind != "call" && n.kind != "role" {
+            if !matches!(n.kind, NoticeKind::Call | NoticeKind::Role) {
                 continue;
             }
             let (seen, allow) = (q.gate.seen(), !q.sent && q.gate.may_allow(now));
@@ -806,7 +880,7 @@ impl App {
         }
     }
 
-    pub fn looked(&mut self, key: &str, tall: f32, room: f32, across: f32, offset: f32) {
+    pub(crate) fn looked(&mut self, key: &str, tall: f32, room: f32, across: f32, offset: f32) {
         if let Some(q) = self.questions.get_mut(key) {
             q.gate.look(tall, room, across, offset);
             q.offset = offset;
@@ -828,7 +902,7 @@ impl App {
         self.refresh();
     }
 
-    pub fn show_tab(&mut self, tab: &str) {
+    pub(crate) fn show_tab(&mut self, tab: Tab) {
         let Some(ui) = self.ui() else { return };
         let state = ui.global::<Ui>();
         if state.get_tab() == tab {
@@ -837,41 +911,40 @@ impl App {
         state.set_search("".into());
         state.set_password_message("".into());
         self.failure.clear();
-        state.set_tab(tab.into());
+        state.set_tab(tab);
         self.draw_list();
         self.draw_notices();
-        if tab == "activity" {
+        if tab == Tab::Activity {
             self.fetch_events();
         }
     }
 
-    pub fn command(&mut self, name: &str) {
+    pub(crate) fn command(&mut self, command: ToolbarAction) {
         let Some(ui) = self.ui() else { return };
-        match name {
-            "add" if ui.global::<Ui>().get_tab() == "roles" => self.open_add_role(),
-            "add" => self.open_secret("", None, "cmd:add"),
-            "refresh" => self.ran(None),
-            "pause" => {
+        match command {
+            ToolbarAction::Add if ui.global::<Ui>().get_tab() == Tab::Roles => self.open_add_role(),
+            ToolbarAction::Add => self.open_secret("", None, "cmd:add"),
+            ToolbarAction::Refresh => self.ran(None),
+            ToolbarAction::Pause => {
                 let paused = self.overview.as_ref().is_some_and(|o| o.paused);
                 self.run(Command::SetPaused { paused: !paused });
             }
-            "lock" => self.run(Command::Lock {}),
-            _ => {}
+            ToolbarAction::Lock => self.run(Command::Lock {}),
         }
     }
 
-    pub fn searched(&mut self) {
+    pub(crate) fn searched(&mut self) {
         self.draw_list();
     }
 
     /* ---- the screens while the vault is not open ---- */
 
-    pub fn retry(&mut self) {
+    pub(crate) fn retry(&mut self) {
         self.call(Command::Retry {}, |app, _| app.ran(None));
     }
 
     /// `true`: sent, and the fields are to be emptied.
-    pub fn create(&mut self, first: &str, again: &str) -> bool {
+    pub(crate) fn create(&mut self, first: &str, again: &str) -> bool {
         let Some(ui) = self.ui() else { return false };
         let state = ui.global::<Ui>();
         if let Some(why) = model::password_problem(first, again, true) {
@@ -882,19 +955,19 @@ impl App {
         state.set_lock_busy(true);
         let password = Hidden::new(first.to_owned());
         self.call(Command::CreateVault { password }, |app, said| {
-            app.locked_reply(said)
+            app.locked_reply(said);
         });
         true
     }
 
-    pub fn unlock(&mut self, password: &str) {
+    pub(crate) fn unlock(&mut self, password: &str) {
         let Some(ui) = self.ui() else { return };
         let state = ui.global::<Ui>();
         state.set_lock_error("".into());
         state.set_lock_busy(true);
         let password = Hidden::new(password.to_owned());
         self.call(Command::Unlock { password }, |app, said| {
-            app.locked_reply(said)
+            app.locked_reply(said);
         });
     }
 
@@ -908,7 +981,7 @@ impl App {
         }
     }
 
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         let Some(ui) = self.ui() else { return };
         ui.global::<Ui>().set_lock_busy(true);
         self.call(Command::ResetVault {}, |app, said| {
@@ -923,13 +996,13 @@ impl App {
 
     /* ---- notices ---- */
 
-    pub fn notice(&mut self, key: &str, action: &str) {
+    pub(crate) fn notice(&mut self, key: &str, action: NoticeAction) {
         match action {
-            "once" => self.answer(key, Answer::Once),
-            "window" => self.answer(key, Answer::Window),
-            "always" => self.answer(key, Answer::Always),
-            "deny" => self.answer(key, Answer::Deny),
-            "done" => {
+            NoticeAction::Once => self.answer(key, Answer::Once),
+            NoticeAction::Window => self.answer(key, Answer::Window),
+            NoticeAction::Always => self.answer(key, Answer::Always),
+            NoticeAction::Deny => self.answer(key, Answer::Deny),
+            NoticeAction::Done => {
                 if let Some(id) = self.pending_id(key) {
                     // Not a refusal: the waiting agent hears "done".
                     self.run(Command::Answer {
@@ -938,12 +1011,12 @@ impl App {
                     });
                 }
             }
-            "add" => {
+            NoticeAction::Add => {
                 if let Some(id) = self.pending_id(key) {
                     self.open_secret("", Some(id), &format!("want:{key}"));
                 }
             }
-            "change" => {
+            NoticeAction::Change => {
                 let role = self.overview.as_ref().and_then(|o| {
                     o.pending
                         .iter()
@@ -954,7 +1027,7 @@ impl App {
                     self.open_role(&role, &format!("change:{key}"));
                 }
             }
-            "accept" => {
+            NoticeAction::Accept => {
                 self.failure.clear();
                 self.call(Command::AcceptOutsideChange {}, |app, said| {
                     if let Ok(ids) = &said {
@@ -964,16 +1037,11 @@ impl App {
                     app.ran(said.err());
                 });
             }
-            "dismiss" => self.run(Command::DismissPortWarning {}),
-            "new-tokens" => self.show_tab("roles"),
-            "close-list" => {
+            NoticeAction::Dismiss => self.run(Command::DismissPortWarning {}),
+            NoticeAction::NewTokens => self.show_tab(Tab::Roles),
+            NoticeAction::CloseList => {
                 self.reconnect.clear();
                 self.draw_notices();
-            }
-            other => {
-                if let Some(id) = other.strip_prefix("connect:") {
-                    self.connect_again(id.to_string());
-                }
             }
         }
     }
@@ -1006,7 +1074,7 @@ impl App {
         self.call(Command::Answer { id, answer }, |app, _| app.ran(None));
     }
 
-    fn connect_again(&mut self, id: String) {
+    pub(crate) fn connect_again(&mut self, id: String) {
         // A second token would stop the first: ask before that.
         if self.reconnected.contains(&id) {
             return self.open_token(&id, &format!("connect:{id}"));
@@ -1021,6 +1089,7 @@ impl App {
                 app.making_token = false;
                 match said {
                     Ok(Value::String(token)) => {
+                        let token = Hidden::new(token);
                         app.reconnected.insert(id.clone());
                         app.draw_notices();
                         app.return_to = format!("connect:{id}");
@@ -1038,10 +1107,10 @@ impl App {
 
     /* ---- the side panel ---- */
 
-    fn panel(&mut self, kind: &str, title: &str, from: &str) {
+    fn panel(&mut self, kind: PanelKind, title: &str, from: &str) {
         let Some(ui) = self.ui() else { return };
         let state = ui.global::<Ui>();
-        if state.get_panel() == "" {
+        if state.get_panel() == PanelKind::None {
             self.return_to = from.to_string();
         }
         self.panel_seq += 1;
@@ -1050,17 +1119,17 @@ impl App {
         state.set_confirm(false);
         state.set_panel_title(line(title).into());
         // The panel is built anew, also from one of the same kind.
-        state.set_panel(kind.into());
+        state.set_panel(kind);
     }
 
-    pub fn close_panel(&mut self, give_back: bool) {
+    pub(crate) fn close_panel(&mut self, give_back: bool) {
         let Some(ui) = self.ui() else { return };
         let state = ui.global::<Ui>();
-        if state.get_panel() == "" {
+        if state.get_panel() == PanelKind::None {
             return;
         }
         self.panel_seq += 1;
-        state.set_panel("".into());
+        state.set_panel(PanelKind::None);
         state.set_confirm(false);
         state.set_panel_error("".into());
         // Nothing typed or shown in a panel stays behind.
@@ -1078,12 +1147,11 @@ impl App {
     }
 
     /// A row or link: open its panel.
-    pub fn open(&mut self, what: &str, name: &str) {
+    pub(crate) fn open(&mut self, what: OpenKind, name: &str) {
         match what {
-            "secret" => self.open_secret(name, None, &format!("secret:{name}")),
-            "role" => self.open_role(name, &format!("role:{name}")),
-            "secret-of-role" => self.open_role(name, ""),
-            _ => {}
+            OpenKind::Secret => self.open_secret(name, None, &format!("secret:{name}")),
+            OpenKind::Role => self.open_role(name, &format!("role:{name}")),
+            OpenKind::SecretOfRole => self.open_role(name, ""),
         }
     }
 
@@ -1160,7 +1228,7 @@ impl App {
         } else {
             self.target.clone()
         };
-        self.panel("secret", &title, from);
+        self.panel(PanelKind::Secret, &title, from);
     }
 
     /// The new secret an agent asks for: all but the value, and never the
@@ -1181,16 +1249,16 @@ impl App {
         };
         let f = ui.global::<SecretForm>();
         self.wanted = Some(q.id);
-        self.wanted_url = url.clone();
+        self.wanted_url.clone_from(url);
         f.set_wanted(format!("{} asks for {}.", model::asker(q), line(service)).into());
         // Shown to be checked, filled in only when the person says so.
         f.set_wanted_address(block(url.as_deref().unwrap_or("")).into());
         let project = q.role.split_once('/').map_or("", |(project, _)| project);
         f.set_project(line(project).into());
         self.wanted_service = model::guess_service(service);
-        if let Some(i) = self.wanted_service {
-            f.set_service(i as i32 + 1);
-            self.picked_service(i as i32 + 1);
+        if let Some(i) = self.wanted_service.and_then(|i| i32::try_from(i + 1).ok()) {
+            f.set_service(i);
+            self.picked_service(i);
         } else {
             if let Some(name) = name {
                 f.set_name(model::free_name(&o.secrets, &line(name)).into());
@@ -1241,13 +1309,13 @@ impl App {
     }
 
     /// The person clicked "Use this address".
-    pub fn use_wanted_address(&mut self) {
+    pub(crate) fn use_wanted_address(&mut self) {
         if let (Some(ui), Some(url)) = (self.ui(), &self.wanted_url) {
             ui.global::<SecretForm>().set_address(url.into());
         }
     }
 
-    pub fn picked_service(&mut self, index: i32) {
+    pub(crate) fn picked_service(&mut self, index: i32) {
         let Some(ui) = self.ui() else { return };
         self.show_offer();
         let Some(o) = &self.overview else { return };
@@ -1262,7 +1330,7 @@ impl App {
             f.set_name(model::free_name(&o.secrets, service.name).into());
         }
         f.set_address(service.address.into());
-        f.set_how(if service.header.is_some() { 1 } else { 0 });
+        f.set_how(i32::from(service.header.is_some()));
         f.set_how_name(service.header.unwrap_or("").into());
         let fixed = service
             .fixed
@@ -1296,7 +1364,7 @@ impl App {
         f.set_extra_status("".into());
         self.draw_role_extras();
         let title = self.target.clone();
-        self.panel("role", &title, from);
+        self.panel(PanelKind::Role, &title, from);
     }
 
     /// "Also gets" and "Connected now" of the role panel.
@@ -1318,7 +1386,7 @@ impl App {
         for s in model::sessions_of(o, &role.id) {
             let session = s.id.to_string();
             let client = model::client_of(s);
-            let opened = model::when(s.opened_at, now.with_timezone(&chrono::Local));
+            let opened = model::when(s.opened_at, &now.with_timezone(&chrono::Local));
             rows.push(SessionRow {
                 key: session.as_str().into(),
                 session: session.as_str().into(),
@@ -1346,7 +1414,7 @@ impl App {
     }
 
     /// Every session of the panel's role gets `name`, or no longer.
-    pub fn set_also(&mut self, name: &str, on: bool) {
+    pub(crate) fn set_also(&mut self, name: &str, on: bool) {
         let Some(o) = &mut self.overview else { return };
         let Some(i) = o.roles.iter().position(|r| r.id == self.target) else {
             return;
@@ -1369,7 +1437,7 @@ impl App {
     }
 
     /// Give one session the role `name`, or take it away.
-    pub fn set_session_role(&mut self, session: &str, name: &str, on: bool) {
+    pub(crate) fn set_session_role(&mut self, session: &str, name: &str, on: bool) {
         let Some(o) = &mut self.overview else { return };
         let Some(role) = o.roles.iter().find(|r| r.id == self.target) else {
             return;
@@ -1428,7 +1496,7 @@ impl App {
         f.set_terminal(true);
         f.set_status("".into());
         self.draw_grants("");
-        self.panel("add-role", "Add role", "cmd:add");
+        self.panel(PanelKind::AddRole, "Add role", "cmd:add");
     }
 
     fn draw_grants(&mut self, project: &str) {
@@ -1452,17 +1520,17 @@ impl App {
     }
 
     /// The project typed for a new role decides which secrets it can have.
-    pub fn project_edited(&mut self) {
+    pub(crate) fn project_edited(&mut self) {
         let Some(ui) = self.ui() else { return };
         let project = ui.global::<RoleForm>().get_project();
         self.draw_grants(project.trim());
     }
 
-    pub fn set_grant(&mut self, row: i32, write: bool, level: i32) {
-        let Some(mut row_data) = usize::try_from(row)
-            .ok()
-            .and_then(|i| self.grant_rows.row_data(i))
-        else {
+    pub(crate) fn set_grant(&mut self, row: i32, write: bool, level: i32) {
+        let Ok(at) = usize::try_from(row) else {
+            return;
+        };
+        let Some(mut row_data) = self.grant_rows.row_data(at) else {
             return;
         };
         let g = self.grants.entry(row_data.name.to_string()).or_default();
@@ -1473,10 +1541,10 @@ impl App {
             g.read = model::level_of(level);
             row_data.read = level;
         }
-        self.grant_rows.set_row_data(row as usize, row_data);
+        self.grant_rows.set_row_data(at, row_data);
     }
 
-    pub fn set_all(&mut self, kind: i32) {
+    pub(crate) fn set_all(&mut self, kind: i32) {
         let Some(&(read, write)) = usize::try_from(kind).ok().and_then(|i| model::KINDS.get(i))
         else {
             return;
@@ -1492,7 +1560,7 @@ impl App {
         }
     }
 
-    pub fn set_terminal(&mut self, on: bool) {
+    pub(crate) fn set_terminal(&mut self, on: bool) {
         let seq = self.panel_seq;
         let id = self.target.clone();
         self.call(Command::SetRoleTerminal { id, on }, move |app, said| {
@@ -1514,16 +1582,16 @@ impl App {
 
     fn open_token(&mut self, id: &str, from: &str) {
         self.target = id.to_string();
-        self.panel("token", &format!("Connect an agent as {id}"), from);
+        self.panel(PanelKind::Token, &format!("Connect an agent as {id}"), from);
     }
 
     /// "Connect an agent" in a role's panel.
-    pub fn connect_role(&mut self) {
+    pub(crate) fn connect_role(&mut self) {
         let id = self.target.clone();
         self.open_token(&id, "");
     }
 
-    fn open_connect(&mut self, id: &str, mut token: String, warning: &str) {
+    fn open_connect(&mut self, id: &str, token: Hidden, warning: &str) {
         let Some(ui) = self.ui() else { return };
         let url = self
             .overview
@@ -1531,17 +1599,21 @@ impl App {
             .map(|o| o.url.clone())
             .unwrap_or_default();
         self.ways = model::connect_ways(&url, &token);
-        token.zeroize();
+        drop(token);
         let f = ui.global::<ConnectForm>();
         f.set_agents(strings(self.ways.iter().map(|w| w.label.to_string())));
         f.set_agent(0);
         f.set_warning(line(warning).into());
         self.picked_agent();
         let from = self.return_to.clone();
-        self.panel("connect", &format!("Connect an agent as {id}"), &from);
+        self.panel(
+            PanelKind::Connect,
+            &format!("Connect an agent as {id}"),
+            &from,
+        );
     }
 
-    pub fn picked_agent(&mut self) {
+    pub(crate) fn picked_agent(&mut self) {
         let Some(ui) = self.ui() else { return };
         let f = ui.global::<ConnectForm>();
         let Some(way) = usize::try_from(f.get_agent())
@@ -1561,15 +1633,15 @@ impl App {
     }
 
     /// The main button of the panel.
-    pub fn save(&mut self) {
+    pub(crate) fn save(&mut self) {
         let Some(ui) = self.ui() else { return };
         let state = ui.global::<Ui>();
         if state.get_panel_busy() || state.get_confirm() {
             return;
         }
         let kind = state.get_panel();
-        let command = match kind.as_str() {
-            "secret" => {
+        let command = match kind {
+            PanelKind::Secret => {
                 let f = ui.global::<SecretForm>();
                 let input = model::SecretInput {
                     name: f.get_name().into(),
@@ -1610,18 +1682,19 @@ impl App {
                     grant,
                 }
             }
-            "role" => Command::SetGrants {
+            PanelKind::Role => Command::SetGrants {
                 id: self.target.clone(),
                 grants: model::grants_value(&self.grants),
             },
-            "add-role" => return self.add_role(),
-            "token" => {
+            PanelKind::AddRole => return self.add_role(),
+            PanelKind::Token => {
                 let id = self.target.clone();
                 let seq = self.begin();
                 return self.call(
                     Command::NewRoleToken { id: id.clone() },
                     move |app, said| match said {
                         Ok(Value::String(token)) if seq == app.panel_seq => {
+                            let token = Hidden::new(token);
                             app.refresh();
                             app.open_connect(&id, token, "");
                         }
@@ -1678,9 +1751,10 @@ impl App {
             grants: model::grants_value(&self.grants),
         };
         self.call(command, move |app, said| match said {
-            Ok(Value::String(mut token)) => {
+            Ok(Value::String(token)) => {
+                let held = Hidden::new(token);
                 if terminal {
-                    return app.added(&id, token, "");
+                    return app.added(&id, held, "");
                 }
                 // The token is shown only once, so it must appear whatever
                 // happens here.
@@ -1688,34 +1762,33 @@ impl App {
                     id: id.clone(),
                     on: false,
                 };
-                let held = Hidden::new(std::mem::take(&mut token));
                 app.call(off, move |app, said| {
                     let warning = said
                         .err()
                         .map(|e| format!("Terminal answers are still on: {e}"))
                         .unwrap_or_default();
-                    app.added(&id, held.to_string(), &warning);
+                    app.added(&id, held, &warning);
                 });
             }
             said => app.saved(seq, said),
         });
     }
 
-    fn added(&mut self, id: &str, token: String, warning: &str) {
+    fn added(&mut self, id: &str, token: Hidden, warning: &str) {
         self.refresh();
         // Shown whatever was pressed meanwhile: it cannot be had again.
         self.open_connect(id, token, warning);
     }
 
     /// "Delete it now".
-    pub fn delete(&mut self) {
+    pub(crate) fn delete(&mut self) {
         let Some(ui) = self.ui() else { return };
         let state = ui.global::<Ui>();
-        let command = match state.get_panel().as_str() {
-            "secret" => Command::DeleteSecret {
+        let command = match state.get_panel() {
+            PanelKind::Secret => Command::DeleteSecret {
                 name: self.target.clone(),
             },
-            "role" => Command::DeleteRole {
+            PanelKind::Role => Command::DeleteRole {
                 id: self.target.clone(),
             },
             _ => return,
@@ -1728,18 +1801,18 @@ impl App {
 
     /* ---- settings ---- */
 
-    pub fn stay(&mut self, minutes: i32) {
+    pub(crate) fn stay(&mut self, minutes: i32) {
         if let Ok(minutes) = u32::try_from(minutes) {
             self.run(Command::SetUnlockMinutes { minutes });
         }
     }
 
-    pub fn set_autostart(&mut self, on: bool) {
+    pub(crate) fn set_autostart(&mut self, on: bool) {
         self.run(Command::SetAutostart { on });
     }
 
     /// `true`: sent, and the fields are to be emptied.
-    pub fn change_password(&mut self, current: &str, new: &str, again: &str) -> bool {
+    pub(crate) fn change_password(&mut self, current: &str, new: &str, again: &str) -> bool {
         let Some(ui) = self.ui() else { return false };
         let state = ui.global::<Ui>();
         let say = |text: &str, bad: bool| {
@@ -1773,7 +1846,7 @@ impl App {
 #[cfg(test)]
 impl App {
     /// How far the text of question `key` is scrolled.
-    pub fn offset(&self, key: &str) -> Option<f32> {
+    pub(crate) fn offset(&self, key: &str) -> Option<f32> {
         self.questions.get(key).map(|q| q.offset)
     }
 }

@@ -26,7 +26,7 @@ async fn the_terminal_can_allow_and_deny() {
     // Listed in the app, without a window of its own.
     let (_, kind) = question(&w).await;
     assert!(in_terminal(&kind), "{kind:?}");
-    assert!(w.broker.approvals.popups().is_empty());
+    assert_eq!(w.broker.approvals.popups(), []);
     w.broker.approvals.advance_clock(PERSON);
     reply(&agent, &asked, "accept").await;
     assert_eq!(status(&stream.next().await), Some(200));

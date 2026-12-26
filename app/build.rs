@@ -5,6 +5,7 @@ fn main() {
     for (screen, name) in [("slint/ask.slint", "ASK"), ("slint/main.slint", "MAIN")] {
         let style = slint_build::CompilerConfiguration::new()
             .with_style("fluent".into())
+            .with_edition((1, 19))
             .with_debug_info(debug);
         let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"))
             .join(format!("{}.rs", name.to_lowercase()));

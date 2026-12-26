@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 /// The allow buttons work only this long after a question appeared or the
 /// window came forward, so that a click or key meant for something else
 /// cannot approve a call.
-pub const ANSWER_DELAY: Duration = Duration::from_millis(900);
+pub(crate) const ANSWER_DELAY: Duration = Duration::from_millis(900);
 
 /// When "allow" may be pressed: after a moment, and only when the end of the
 /// question was on screen.
-pub struct Gate {
+pub(crate) struct Gate {
     armed: Instant,
     /// Height of the content, height and width of the view.
     size: (i32, i32, i32),
@@ -18,8 +18,8 @@ pub struct Gate {
 }
 
 impl Gate {
-    pub fn new(now: Instant) -> Self {
-        Gate {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
             armed: now,
             size: (0, 0, 0),
             seen: false,
@@ -27,13 +27,14 @@ impl Gate {
     }
 
     /// Start the wait again.
-    pub fn arm(&mut self, now: Instant) {
+    pub(crate) fn arm(&mut self, now: Instant) {
         self.armed = now;
     }
 
     /// What is on screen now. `offset` is how far it is scrolled down.
     /// Whenever a size changes, the end has to be seen again.
-    pub fn look(&mut self, content: f32, room: f32, width: f32, offset: f32) {
+    #[expect(clippy::cast_possible_truncation, reason = "whole pixels of a window")]
+    pub(crate) fn look(&mut self, content: f32, room: f32, width: f32, offset: f32) {
         let size = (
             content.round() as i32,
             room.round() as i32,
@@ -46,30 +47,30 @@ impl Gate {
         self.seen |= at_end(content, room, offset);
     }
 
-    pub fn seen(&self) -> bool {
+    pub(crate) fn seen(&self) -> bool {
         self.seen
     }
 
-    pub fn wait(&self, now: Instant) -> Duration {
+    pub(crate) fn wait(&self, now: Instant) -> Duration {
         ANSWER_DELAY.saturating_sub(now.saturating_duration_since(self.armed))
     }
 
-    pub fn may_allow(&self, now: Instant) -> bool {
+    pub(crate) fn may_allow(&self, now: Instant) -> bool {
         self.seen && self.wait(now).is_zero()
     }
 }
 
 /// Not on screen at all counts as not at the end.
-pub fn at_end(content: f32, room: f32, offset: f32) -> bool {
+pub(crate) fn at_end(content: f32, room: f32, offset: f32) -> bool {
     room > 0.0 && offset + room >= content - 2.0
 }
 
 /// Whether the answer to send is allowed now. Deny always is.
-pub fn may_answer(kind: &PendingKind, answer: Answer, gate: &Gate, now: Instant) -> bool {
+pub(crate) fn may_answer(kind: &PendingKind, answer: Answer, gate: &Gate, now: Instant) -> bool {
     match (kind, answer) {
         (_, Answer::Deny) => true,
-        (PendingKind::Call { .. } | PendingKind::Role { .. }, Answer::Once) => gate.may_allow(now),
-        (PendingKind::Role { .. }, Answer::Always) => gate.may_allow(now),
+        (PendingKind::Call { .. } | PendingKind::Role { .. }, Answer::Once)
+        | (PendingKind::Role { .. }, Answer::Always) => gate.may_allow(now),
         (
             PendingKind::Call {
                 window_seconds: Some(s),
@@ -111,7 +112,7 @@ mod tests {
         assert!(!gate.may_allow(later));
         assert!(may_answer(&kind, Answer::Deny, &gate, start));
         gate.look(900.0, 400.0, 460.0, 500.0);
-        assert!(!gate.may_allow(later - Duration::from_millis(1)));
+        assert!(!gate.may_allow(later.checked_sub(Duration::from_millis(1)).unwrap()));
         assert!(may_answer(&kind, Answer::Once, &gate, later));
         assert!(may_answer(&kind, Answer::Window, &gate, later));
         // Scrolled back up: it was seen.
@@ -155,7 +156,7 @@ mod tests {
         let role = PendingKind::Role {
             wanted: "shop/deployer".into(),
             reason: String::new(),
-            grants: Default::default(),
+            grants: std::collections::BTreeMap::new(),
             expires_at: Utc::now(),
         };
         for answer in [Answer::Once, Answer::Always] {

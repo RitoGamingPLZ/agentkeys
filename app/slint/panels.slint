@@ -1,40 +1,13 @@
 // The side panel: a secret, a role, a new role, a new token and how to connect.
 
 import { TextEdit, CheckBox, Switch } from "std-widgets.slint";
-import { Look, Focus, Icons, Icon, Button, Link, Words, Small, Heading, Code } from "theme.slint";
-import { Card, Labelled, Field, Picker, Page, Tick } from "widgets.slint";
+import { Look, Icons, Button, Link, Words, Small, Heading, Code, Tone } from "theme.slint";
+import { Labelled, Field, Picker, Page, Banner, Left, Tick } from "widgets.slint";
 import { Ui, SecretForm, RoleForm, ConnectForm } from "state.slint";
+import { PanelKind, OpenKind } from "types.slint";
 
 component Two inherits HorizontalLayout {
     spacing: 12px;
-}
-
-component Left inherits HorizontalLayout {
-    alignment: start;
-    spacing: 8px;
-}
-
-component Note inherits Rectangle {
-    // "info" or "warning".
-    in property <string> tone: "warning";
-    background: tone == "info" ? Look.info : Look.warn-fill;
-    border-color: tone == "info" ? Look.info-line : Look.warn-line;
-    border-width: 1px;
-    border-radius: 4px;
-    HorizontalLayout {
-        padding: 10px;
-        spacing: 10px;
-        Icon {
-            y: 11px;
-            commands: root.tone == "info" ? Icons.info : Icons.warn;
-            stroke: root.tone == "info" ? Look.accent : Look.warn;
-        }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 6px;
-            @children
-        }
-    }
 }
 
 // Projects there are already, to pick one.
@@ -53,8 +26,9 @@ component Projects inherits HorizontalLayout {
 
 component SecretBody inherits VerticalLayout {
     spacing: 12px;
-    if SecretForm.wanted != "": Note {
-        tone: "info";
+    if SecretForm.wanted != "": Banner {
+        pad-x: 10px;
+        tone: Tone.info;
         Words { text: SecretForm.wanted; }
         if SecretForm.wanted-address != "": Words { text: "The agent gave this address. Check it yourself before you use it: the secret will be sent there."; }
         if SecretForm.wanted-address != "": Code { text: SecretForm.wanted-address; label: "Address the agent gave"; }
@@ -142,6 +116,9 @@ component SecretBody inherits VerticalLayout {
         Button {
             text: (SecretForm.more ? "v  " : ">  ") + "More options";
             label: "More options";
+            accessible-expandable: true;
+            accessible-expanded: SecretForm.more;
+            accessible-action-expand => { SecretForm.more = !SecretForm.more; }
             subtle: true;
             clicked => { SecretForm.more = !SecretForm.more; }
         }
@@ -173,6 +150,9 @@ component SecretBody inherits VerticalLayout {
         Button {
             text: (SecretForm.advanced ? "v  " : ">  ") + "Advanced";
             label: "Advanced";
+            accessible-expandable: true;
+            accessible-expanded: SecretForm.advanced;
+            accessible-action-expand => { SecretForm.advanced = !SecretForm.advanced; }
             subtle: true;
             clicked => { SecretForm.advanced = !SecretForm.advanced; }
         }
@@ -191,7 +171,7 @@ component SecretBody inherits VerticalLayout {
     for id in SecretForm.used-by: Link {
         text: id;
         wraps: true;
-        clicked => { Ui.open("secret-of-role", id); }
+        clicked => { Ui.open(OpenKind.secret-of-role, id); }
     }
 }
 
@@ -308,7 +288,7 @@ component RoleBody inherits VerticalLayout {
         Button { text: "Connect an agent"; icon: Icons.key; clicked => { RoleForm.connect(); } }
     }
     TerminalSetting { first: true; toggled(on) => { RoleForm.set-terminal(on); } }
-    if RoleForm.status != "": Small { text: RoleForm.status; }
+    if RoleForm.status != "": Small { text: RoleForm.status; accessible-live-region: polite; }
     Heading { text: "Access"; }
     Small { text: "Changes work at once, also for agents that are already connected."; }
     Grants { }
@@ -343,7 +323,7 @@ component TokenBody inherits VerticalLayout {
 
 component ConnectBody inherits VerticalLayout {
     spacing: 10px;
-    Note { Words { text: "Copy this now. The token is shown only once."; } }
+    Banner { pad-x: 10px; Words { text: "Copy this now. The token is shown only once."; } }
     if ConnectForm.warning != "": Words { text: ConnectForm.warning; color: Look.bad; }
     Labelled {
         text: "Agent";
@@ -387,7 +367,7 @@ component ConnectBody inherits VerticalLayout {
 export component Panel inherits Rectangle {
     // Behind it nothing can be pressed.
     Rectangle {
-        background: #00000059;
+        background: Look.scrim;
         TouchArea { }
     }
     Rectangle {
@@ -395,7 +375,7 @@ export component Panel inherits Rectangle {
         x: parent.width - self.width;
         background: Look.surface;
         drop-shadow-blur: 32px;
-        drop-shadow-color: #0004;
+        drop-shadow-color: Look.shadow-strong;
         accessible-role: groupbox;
         accessible-label: Ui.panel-title;
         VerticalLayout {
@@ -413,7 +393,7 @@ export component Panel inherits Rectangle {
                         subtle: true;
                         clicked => { Ui.close-panel(); }
                         // The panel without a field starts here.
-                        init => { if Ui.panel == "token" { self.grab(); } }
+                        init => { if Ui.panel == PanelKind.token { self.grab(); } }
                     }
                 }
             }
@@ -421,12 +401,12 @@ export component Panel inherits Rectangle {
                 vertical-stretch: 1;
                 pad: 24px;
                 pad-top: 4px;
-                if Ui.panel == "secret": SecretBody { }
-                if Ui.panel == "role": RoleBody { }
-                if Ui.panel == "add-role": AddRoleBody { }
-                if Ui.panel == "token": TokenBody { }
-                if Ui.panel == "connect": ConnectBody { }
-                if Ui.panel-error != "": Words { text: Ui.panel-error; color: Look.bad; }
+                if Ui.panel == PanelKind.secret: SecretBody { }
+                if Ui.panel == PanelKind.role: RoleBody { }
+                if Ui.panel == PanelKind.add-role: AddRoleBody { }
+                if Ui.panel == PanelKind.token: TokenBody { }
+                if Ui.panel == PanelKind.connect: ConnectBody { }
+                if Ui.panel-error != "": Words { text: Ui.panel-error; color: Look.bad; accessible-live-region: assertive; }
             }
             Rectangle { height: 1px; background: Look.line; }
             VerticalLayout {
@@ -435,30 +415,30 @@ export component Panel inherits Rectangle {
                 padding-right: 24px;
                 spacing: 8px;
                 if Ui.confirm: Words {
-                    text: Ui.panel == "secret" ? "This deletes the stored value. No role can use it after that." : "Agents that use this role get nothing after that.";
+                    text: Ui.panel == PanelKind.secret ? "This deletes the stored value. No role can use it after that." : "Agents that use this role get nothing after that.";
                     font-weight: 600;
                 }
                 if Ui.confirm: Left {
                     Button { text: "Delete it now"; destroy: true; enabled: !Ui.panel-busy; clicked => { Ui.delete(); } }
                     Button { text: "Keep it"; clicked => { Ui.confirm = false; } init => { self.grab(); } }
                 }
-                if !Ui.confirm && Ui.panel != "connect": HorizontalLayout {
+                if !Ui.confirm && Ui.panel != PanelKind.connect: HorizontalLayout {
                     spacing: 8px;
                     Button {
-                        text: Ui.panel == "secret" ? "Save" : Ui.panel == "role" ? "Save access" : Ui.panel == "add-role" ? "Add role" : "Make a new token";
+                        text: Ui.panel == PanelKind.secret ? "Save" : Ui.panel == PanelKind.role ? "Save access" : Ui.panel == PanelKind.add-role ? "Add role" : "Make a new token";
                         primary: true;
                         enabled: !Ui.panel-busy;
                         clicked => { Ui.save(); }
                     }
                     Button { text: "Cancel"; clicked => { Ui.close-panel(); } }
                     Rectangle { }
-                    if (Ui.panel == "secret" && !SecretForm.is-new) || Ui.panel == "role": Button {
-                        text: Ui.panel == "secret" ? "Delete secret" : "Delete role";
+                    if (Ui.panel == PanelKind.secret && !SecretForm.is-new) || Ui.panel == PanelKind.role: Button {
+                        text: Ui.panel == PanelKind.secret ? "Delete secret" : "Delete role";
                         danger: true;
                         clicked => { Ui.confirm = true; }
                     }
                 }
-                if Ui.panel == "connect": Left { Button { text: "Done"; clicked => { Ui.close-panel(); } } }
+                if Ui.panel == PanelKind.connect: Left { Button { text: "Done"; clicked => { Ui.close-panel(); } } }
             }
         }
     }

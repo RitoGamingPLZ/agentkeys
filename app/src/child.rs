@@ -6,10 +6,10 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-pub struct Child {
-    pub input: Box<dyn Write + Send>,
-    pub output: Box<dyn Read + Send>,
-    pub proc: Proc,
+pub(crate) struct Child {
+    pub(crate) input: Box<dyn Write + Send>,
+    pub(crate) output: Box<dyn Read + Send>,
+    pub(crate) proc: Proc,
 }
 
 /// The only variables a window program gets.
@@ -81,7 +81,7 @@ const PASSED: &[&str] = &[
     "PROCESSOR_ARCHITECTURE",
 ];
 
-/// Lists of folders an AppImage sets so that its own libraries are found.
+/// Lists of folders an `AppImage` sets so that its own libraries are found.
 #[cfg(target_os = "linux")]
 const APPIMAGE: &[&str] = &["LD_LIBRARY_PATH"];
 
@@ -108,7 +108,7 @@ fn environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStrin
     kept
 }
 
-/// The folder of the AppImage this program runs from, found from where the
+/// The folder of the `AppImage` this program runs from, found from where the
 /// program is, not from the environment.
 #[cfg(target_os = "linux")]
 fn app_dir(exe: &Path) -> Option<&Path> {
@@ -117,7 +117,7 @@ fn app_dir(exe: &Path) -> Option<&Path> {
     (bin.ends_with("usr/bin") && dir.join("AppRun").exists()).then_some(dir)
 }
 
-/// The entries of `vars` for an AppImage, only those inside it.
+/// The entries of `vars` for an `AppImage`, only those inside it.
 #[cfg(target_os = "linux")]
 fn inside(
     dir: &Path,
@@ -135,32 +135,34 @@ fn inside(
 }
 
 #[cfg(unix)]
-pub use unix::{Proc, spawn};
+pub(crate) use unix::{Proc, spawn};
 #[cfg(windows)]
-pub use win::{Proc, spawn};
+pub(crate) use win::{Proc, spawn};
 
 #[cfg(unix)]
 mod unix {
-    use super::*;
+    use super::{Arc, Child, Path, environment, io};
+    #[cfg(target_os = "linux")]
+    use super::{app_dir, inside};
     use shared_child::SharedChild;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
     #[derive(Clone)]
-    pub struct Proc(Arc<SharedChild>);
+    pub(crate) struct Proc(Arc<SharedChild>);
 
     impl Proc {
         /// `true`: it ended by itself and well.
-        pub fn wait(&self) -> bool {
+        pub(crate) fn wait(&self) -> bool {
             self.0.wait().is_ok_and(|status| status.success())
         }
 
-        pub fn kill(&self) {
+        pub(crate) fn kill(&self) {
             let _ = self.0.kill();
         }
     }
 
-    pub fn spawn(path: &Path) -> io::Result<Child> {
+    pub(crate) fn spawn(path: &Path) -> io::Result<Child> {
         let mut command = Command::new(path);
         command
             .env_clear()
@@ -174,7 +176,7 @@ mod unix {
                 command.envs(inside(dir, std::env::vars_os()));
             }
             None => {
-                command.current_dir(path.parent().unwrap_or(Path::new("/")));
+                command.current_dir(path.parent().unwrap_or_else(|| Path::new("/")));
             }
         }
         #[cfg(target_os = "linux")]
@@ -191,7 +193,7 @@ mod unix {
                 #[cfg(target_os = "linux")]
                 {
                     libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                    if libc::getppid() as u32 != parent {
+                    if libc::getppid().cast_unsigned() != parent {
                         return Err(io::ErrorKind::BrokenPipe.into());
                     }
                 }
@@ -212,7 +214,7 @@ mod unix {
 /// list of them, which the standard library cannot do yet.
 #[cfg(windows)]
 mod win {
-    use super::*;
+    use super::{Arc, Child, Path, environment, io};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr::{null, null_mut};
@@ -227,7 +229,7 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
     #[derive(Clone)]
-    pub struct Proc(Arc<OwnedHandle>);
+    pub(crate) struct Proc(Arc<OwnedHandle>);
 
     impl Proc {
         fn handle(&self) -> HANDLE {
@@ -235,21 +237,21 @@ mod win {
         }
 
         /// `true`: it ended by itself and well.
-        pub fn wait(&self) -> bool {
+        pub(crate) fn wait(&self) -> bool {
             let mut code = 1;
             // SAFETY: the handle is open as long as `self`.
             unsafe {
                 WaitForSingleObject(self.handle(), INFINITE);
-                GetExitCodeProcess(self.handle(), &mut code) != 0 && code == 0
+                GetExitCodeProcess(self.handle(), &raw mut code) != 0 && code == 0
             }
         }
 
-        pub fn kill(&self) {
+        pub(crate) fn kill(&self) {
             // SAFETY: the handle is open as long as `self`.
             unsafe { TerminateProcess(self.handle(), 1) };
         }
 
-        pub fn allow_foreground(&self) {
+        pub(crate) fn allow_foreground(&self) {
             // SAFETY: the handle is open as long as `self`.
             unsafe { AllowSetForegroundWindow(GetProcessId(self.handle())) };
         }
@@ -266,13 +268,13 @@ mod win {
         Ok(())
     }
 
-    pub fn spawn(path: &Path) -> io::Result<Child> {
+    pub(crate) fn spawn(path: &Path) -> io::Result<Child> {
         let (child_in, input) = io::pipe()?;
         let (output, child_out) = io::pipe()?;
         // Kept when the core has one, as when a test reads what it says.
         let error = io::stderr().as_handle().try_clone_to_owned().ok();
         let mut handles: Vec<HANDLE> = vec![child_in.as_raw_handle(), child_out.as_raw_handle()];
-        handles.extend(error.as_ref().map(|e| e.as_raw_handle()));
+        handles.extend(error.as_ref().map(AsRawHandle::as_raw_handle));
         for &handle in &handles {
             // SAFETY: our own open handle. Only this thread starts processes,
             // so no other child can get it meanwhile.
@@ -283,12 +285,12 @@ mod win {
 
         let mut size = 0;
         // SAFETY: asks for the size of a list of one attribute.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &raw mut size) };
         // In words, for the alignment.
         let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
         let list = list.as_mut_ptr().cast();
         // SAFETY: `list` has the size asked for above.
-        check(unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut size) })?;
+        check(unsafe { InitializeProcThreadAttributeList(list, 1, 0, &raw mut size) })?;
 
         let program = wide(path);
         let mut command = wide(format!("\"{}\"", path.display()));
@@ -308,11 +310,14 @@ mod win {
         let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
         // SAFETY: as above.
         let mut made: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-        startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.cb =
+            u32::try_from(size_of::<STARTUPINFOEXW>()).expect("a small struct");
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.StartupInfo.hStdInput = child_in.as_raw_handle();
         startup.StartupInfo.hStdOutput = child_out.as_raw_handle();
-        startup.StartupInfo.hStdError = error.as_ref().map_or(null_mut(), |e| e.as_raw_handle());
+        startup.StartupInfo.hStdError = error
+            .as_ref()
+            .map_or(null_mut(), AsRawHandle::as_raw_handle);
         startup.lpAttributeList = list;
 
         // SAFETY: every pointer is to a live buffer, each string ends in 0,
@@ -336,9 +341,9 @@ mod win {
                     1,
                     EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                     block.as_ptr().cast(),
-                    folder.as_ref().map_or(null(), |f| f.as_ptr()),
-                    &startup.StartupInfo,
-                    &mut made,
+                    folder.as_ref().map_or(null(), Vec::as_ptr),
+                    &raw const startup.StartupInfo,
+                    &raw mut made,
                 ))
             })
         };

@@ -10,20 +10,29 @@ import { SecretList, RoleList, EventList } from "lists.slint";
 import { Settings } from "settings.slint";
 import { Panel } from "panels.slint";
 import { Ui, SecretForm, RoleForm, ConnectForm } from "state.slint";
+import { Screen, Tab, PanelKind, NoticeKind, ToolbarAction, OpenKind, NoticeAction } from "types.slint";
 export { Ui, SecretForm, RoleForm, ConnectForm, Look, Focus }
+export { Screen, Tab, PanelKind, NoticeKind, ToolbarAction, OpenKind, NoticeAction }
 
 component NavItem inherits Rectangle {
     in property <string> text;
     in property <string> icon;
-    in property <string> page;
+    in property <Tab> page;
+    // Its place among the four, for a screen reader.
+    in property <int> index;
+    private property <bool> usable: Ui.panel == PanelKind.none;
     property <bool> current: Ui.tab == page;
     height: 36px;
     border-radius: 4px;
-    background: current ? Look.surface : touch.has-hover ? Look.hover : transparent;
+    background: touch.pressed ? Look.pressed : current ? Look.surface : touch.has-hover ? Look.hover : transparent;
     accessible-role: tab;
     accessible-label: text;
+    accessible-item-selectable: true;
     accessible-item-selected: current;
-    accessible-action-default => { if Ui.panel == "" { Ui.show-tab(root.page); } }
+    accessible-item-index: root.index;
+    accessible-enabled: root.usable;
+    forward-focus: scope;
+    accessible-action-default => { if root.usable { Ui.show-tab(root.page); } }
     if current: Rectangle {
         x: 0px;
         width: 3px;
@@ -51,10 +60,10 @@ component NavItem inherits Rectangle {
             accessible-role: none;
         }
     }
-    touch := TouchArea { enabled: Ui.panel == ""; clicked => { Ui.show-tab(root.page); } }
+    touch := TouchArea { enabled: root.usable; clicked => { Ui.show-tab(root.page); } }
     scope := Press {
-        name: "tab:" + root.page;
-        enabled: Ui.panel == "";
+        name: root.page == Tab.secrets ? "tab:secrets" : root.page == Tab.roles ? "tab:roles" : root.page == Tab.activity ? "tab:activity" : "tab:settings";
+        enabled: root.usable;
         pressed-by-key => { Ui.show-tab(root.page); }
     }
     if scope.has-focus: Ring { }
@@ -64,7 +73,7 @@ component Search inherits LineEdit {
     in property <bool> blocked;
     text <=> Ui.search;
     enabled: !root.blocked;
-    placeholder-text: Ui.tab == "secrets" ? "Search secrets" : "Search roles";
+    placeholder-text: Ui.tab == Tab.secrets ? "Search secrets" : "Search roles";
     accessible-label: self.placeholder-text;
     edited => { Ui.searched(); }
 }
@@ -73,8 +82,8 @@ component Shell inherits HorizontalLayout {
     in property <length> window-height;
     property <bool> narrow: self.width < 800px;
     property <bool> short-row: self.width < 900px;
-    property <bool> searched-tab: Ui.tab == "secrets" || Ui.tab == "roles";
-    property <bool> blocked: Ui.panel != "";
+    property <bool> searched-tab: Ui.tab == Tab.secrets || Ui.tab == Tab.roles;
+    property <bool> blocked: Ui.panel != PanelKind.none;
     Rectangle {
         width: root.narrow ? 156px : 188px;
         background: Look.nav;
@@ -91,10 +100,15 @@ component Shell inherits HorizontalLayout {
                 Mark { }
                 Text { text: "agentkeys"; color: Look.ink; font-weight: 600; font-size: 15px; vertical-alignment: center; }
             }
-            NavItem { text: "Secrets"; icon: Icons.key; page: "secrets"; }
-            NavItem { text: "Roles"; icon: Icons.people; page: "roles"; }
-            NavItem { text: "Activity"; icon: Icons.activity; page: "activity"; }
-            NavItem { text: "Settings"; icon: Icons.settings; page: "settings"; }
+            VerticalLayout {
+                spacing: 2px;
+                accessible-role: tab-list;
+                accessible-item-count: 4;
+                NavItem { text: "Secrets"; icon: Icons.key; page: Tab.secrets; index: 0; }
+                NavItem { text: "Roles"; icon: Icons.people; page: Tab.roles; index: 1; }
+                NavItem { text: "Activity"; icon: Icons.activity; page: Tab.activity; index: 2; }
+                NavItem { text: "Settings"; icon: Icons.settings; page: Tab.settings; index: 3; }
+            }
             Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
                 padding-left: 10px;
@@ -114,24 +128,24 @@ component Shell inherits HorizontalLayout {
         VerticalLayout {
             spacing: 4px;
             Words {
-                text: Ui.tab == "secrets" ? "Secrets" : Ui.tab == "roles" ? "Roles" : Ui.tab == "activity" ? "Activity" : "Settings";
+                text: Ui.tab == Tab.secrets ? "Secrets" : Ui.tab == Tab.roles ? "Roles" : Ui.tab == Tab.activity ? "Activity" : "Settings";
                 font-size: 24px;
                 font-weight: 600;
             }
             Small {
-                text: Ui.tab == "secrets" ? "The keys your agents may use. An agent never sees a value."
-                    : Ui.tab == "roles" ? "One role for each agent job in a project. An agent gets only what its role allows."
-                    : Ui.tab == "activity" ? "The last 200 calls. Values, search terms and sent data are never recorded."
+                text: Ui.tab == Tab.secrets ? "The keys your agents may use. An agent never sees a value."
+                    : Ui.tab == Tab.roles ? "One role for each agent job in a project. An agent gets only what its role allows."
+                    : Ui.tab == Tab.activity ? "The last 200 calls. Values, search terms and sent data are never recorded."
                     : "Locking, your password and where things are.";
             }
         }
         HorizontalLayout {
             spacing: 2px;
-            if Ui.tab == "secrets": Button { text: "Add secret"; name: "cmd:add"; icon: Icons.plus; subtle: true; blocked: root.blocked; clicked => { Ui.command("add"); } }
-            if Ui.tab == "roles": Button { text: "Add role"; name: "cmd:add"; icon: Icons.plus; subtle: true; blocked: root.blocked; clicked => { Ui.command("add"); } }
-            if Ui.tab != "settings": Button { text: "Refresh"; icon: Icons.refresh; subtle: true; blocked: root.blocked; clicked => { Ui.command("refresh"); } }
-            Button { text: Ui.paused ? "Resume agents" : "Pause agents"; icon: Ui.paused ? Icons.play : Icons.pause; subtle: true; blocked: root.blocked; clicked => { Ui.command("pause"); } }
-            Button { text: "Lock now"; icon: Icons.lock; subtle: true; blocked: root.blocked; clicked => { Ui.command("lock"); } }
+            if Ui.tab == Tab.secrets: Button { text: "Add secret"; name: "cmd:add"; icon: Icons.plus; subtle: true; blocked: root.blocked; clicked => { Ui.command(ToolbarAction.add); } }
+            if Ui.tab == Tab.roles: Button { text: "Add role"; name: "cmd:add"; icon: Icons.plus; subtle: true; blocked: root.blocked; clicked => { Ui.command(ToolbarAction.add); } }
+            if Ui.tab != Tab.settings: Button { text: "Refresh"; icon: Icons.refresh; subtle: true; blocked: root.blocked; clicked => { Ui.command(ToolbarAction.refresh); } }
+            Button { text: Ui.paused ? "Resume agents" : "Pause agents"; icon: Ui.paused ? Icons.play : Icons.pause; subtle: true; blocked: root.blocked; clicked => { Ui.command(ToolbarAction.pause); } }
+            Button { text: "Lock now"; icon: Icons.lock; subtle: true; blocked: root.blocked; clicked => { Ui.command(ToolbarAction.lock); } }
             Rectangle { horizontal-stretch: 1; }
             if !root.short-row && root.searched-tab: Search { width: 210px; blocked: root.blocked; }
         }
@@ -143,7 +157,7 @@ component Shell inherits HorizontalLayout {
         // Questions and banners: they scroll when they need more than the
         // rest of the window.
         if Ui.notices.length > 0: Page {
-            property <length> most: Ui.tab == "settings" ? root.window-height * 40% : root.window-height - 250px;
+            property <length> most: Ui.tab == Tab.settings ? root.window-height * 40% : root.window-height - 250px;
             height: min(notices.preferred-height, most);
             notices := Notices {
                 // A whole question, its answers too, fits without scrolling
@@ -154,8 +168,10 @@ component Shell inherits HorizontalLayout {
         Rectangle {
             vertical-stretch: 1;
             min-height: 0px;
-            if Ui.tab == "settings": Settings { }
-            if Ui.tab != "settings": VerticalLayout {
+            if Ui.tab == Tab.settings: Settings { x: 0px; y: 0px; }
+            if Ui.tab != Tab.settings: VerticalLayout {
+                x: 0px;
+                y: 0px;
                 padding-bottom: 16px;
                 alignment: start;
                 if Ui.empty-title != "": Card {
@@ -168,9 +184,9 @@ component Shell inherits HorizontalLayout {
                         Small { text: Ui.empty-text; horizontal-alignment: center; }
                     }
                 }
-                if Ui.tab == "secrets" && Ui.empty-title == "": SecretList { height: min(Ui.list-height, parent.height - 16px); }
-                if Ui.tab == "roles" && Ui.empty-title == "": RoleList { height: min(Ui.list-height, parent.height - 16px); }
-                if Ui.tab == "activity" && Ui.empty-title == "": EventList { height: parent.height - 16px; }
+                if Ui.tab == Tab.secrets && Ui.empty-title == "": SecretList { height: min(Ui.list-height, parent.height - 16px); }
+                if Ui.tab == Tab.roles && Ui.empty-title == "": RoleList { height: min(Ui.list-height, parent.height - 16px); }
+                if Ui.tab == Tab.activity && Ui.empty-title == "": EventList { height: parent.height - 16px; }
             }
         }
     }
@@ -193,14 +209,15 @@ export component Main inherits Window {
 
     keys := FocusScope {
         capture-key-pressed(e) => {
-            if e.text == Key.Escape && Ui.panel != "" {
+            if e.text == Key.Escape && Ui.panel != PanelKind.none {
                 Ui.close-panel();
                 return accept;
             }
             return reject;
         }
-        if Ui.screen == "app": Shell { window-height: root.height; }
-        if Ui.screen != "app" && Ui.screen != "": LockScreen { }
-        if Ui.panel != "": Panel { }
+        // Placed, so that the window does not take its size from what they hold.
+        if Ui.screen == Screen.app: Shell { x: 0px; y: 0px; window-height: root.height; }
+        if Ui.screen != Screen.app && Ui.screen != Screen.none: LockScreen { x: 0px; y: 0px; }
+        if Ui.panel != PanelKind.none: Panel { x: 0px; y: 0px; }
     }
 }

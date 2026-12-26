@@ -115,7 +115,7 @@ async fn a_session_has_its_default_role_until_it_is_given_more() {
     assert_eq!((wanted.as_str(), reason.as_str()), (DEPLOYER, "to deploy"));
     assert_eq!(shown, w.broker.book().role(DEPLOYER).unwrap().grants);
     let session = w.broker.approvals.list()[0].session.unwrap();
-    assert!(!w.broker.approvals.popups().is_empty());
+    assert_ne!(w.broker.approvals.popups().len(), 0);
     // Only the broker gives a role, and never "for a while".
     assert!(!w.broker.approvals.answer(id, Answer::Once));
     assert!(w.broker.answer(id, Answer::Window).is_err());
@@ -131,7 +131,7 @@ async fn a_session_has_its_default_role_until_it_is_given_more() {
     assert_eq!(sessions[0].id, session);
     assert_eq!(sessions[0].client, "claude-code 9.9");
     assert_eq!(sessions[0].extra, [DEPLOYER]);
-    assert!(sessions[1].extra.is_empty());
+    assert_eq!(sessions[1].extra.len(), 0);
     // Held by now: nobody is asked again.
     assert_eq!(said(&ask(&agent, "deployer").await.unwrap()), "granted");
     assert!(w.broker.approvals.list().is_empty());
@@ -209,7 +209,7 @@ async fn a_denied_or_cancelled_request_gives_nothing() {
     assert!(!w.broker.answer(id, Answer::Always).unwrap());
     asking.abort();
     assert_eq!(agent.presets().await, read_only());
-    assert!(w.broker.book().role("shop/reader").unwrap().also.is_empty());
+    assert_eq!(w.broker.book().role("shop/reader").unwrap().also.len(), 0);
 
     let mut waiting = Vec::new();
     for _ in 0..3 {
@@ -291,7 +291,7 @@ async fn an_extra_role_ends_with_its_session() {
     let mut changed = w.broker.approvals.subscribe();
     end(&w, &agent).await;
     until("the session is dropped", || w.broker.held() == (0, 0)).await;
-    assert!(w.broker.sessions().is_empty());
+    assert_eq!(w.broker.sessions().len(), 0);
     changed.changed().await.unwrap();
 
     // Also one that ends while it asks.
@@ -308,7 +308,7 @@ async fn an_extra_role_ends_with_its_session() {
     let agent = Agent::connect(&w, &token).await;
     give(&w, &agent, Answer::Once).await;
     let new = w.broker.new_role_token("shop/reader").unwrap();
-    assert!(w.broker.sessions().is_empty());
+    assert_eq!(w.broker.sessions().len(), 0);
     until("the old token's session is dropped", || {
         w.broker.held() == (0, 0)
     })
@@ -355,7 +355,7 @@ async fn always_is_saved_and_every_session_of_the_role_has_it() {
         .set_role_also("shop/reader", vec!["deployer".into()])
         .unwrap();
     w.broker.delete_role(DEPLOYER).unwrap();
-    assert!(w.broker.book().role("shop/reader").unwrap().also.is_empty());
+    assert_eq!(w.broker.book().role("shop/reader").unwrap().also.len(), 0);
     let file = std::fs::read_to_string(w.dir.path().join("agentkeys.toml")).unwrap();
     assert!(!file.contains("also"), "{file}");
 
@@ -444,7 +444,7 @@ async fn a_role_is_never_asked_in_the_terminal() {
         "name": "request_role", "arguments": { "role": "deployer", "reason": "to deploy" } } });
     let mut stream = Stream::new(agent.post(body).await);
     let (id, _) = question(&w).await;
-    assert!(!w.broker.approvals.popups().is_empty());
+    assert_ne!(w.broker.approvals.popups().len(), 0);
     w.broker.answer(id, Answer::Once).unwrap();
     // The first thing the agent hears is the result.
     let first = stream.next().await;
@@ -464,7 +464,7 @@ async fn a_locked_vault_is_unlocked_before_the_role_is_asked() {
     let token = roles(&w);
     let agent = Agent::connect(&w, &token).await;
     w.broker.lock();
-    assert!(w.broker.sessions().is_empty());
+    assert_eq!(w.broker.sessions().len(), 0);
     let asking = ask(&agent, "deployer");
     let (id, kind) = question(&w).await;
     assert!(matches!(kind, PendingKind::Unlock { .. }), "{kind:?}");
@@ -564,5 +564,5 @@ async fn a_protocol_without_sessions_is_refused() {
             "{method}: {text}"
         );
     }
-    assert!(w.broker.sessions().is_empty());
+    assert_eq!(w.broker.sessions().len(), 0);
 }

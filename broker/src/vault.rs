@@ -21,7 +21,7 @@ use sha2::Sha256;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 /// The entry that holds the wrapped vault key.
 const RECORD: &str = "vault/key";
@@ -171,7 +171,25 @@ pub struct Vault {
     open: RwLock<Option<Open>>,
 }
 
+/// Never the store or a key.
+impl std::fmt::Debug for Vault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.state_now();
+        let state: &dyn std::fmt::Debug = match &state {
+            Some(state) => state,
+            None => &"<locked>",
+        };
+        f.debug_struct("Vault")
+            .field("state", state)
+            .field("kdf", &self.kdf)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Vault {
+    /// # Errors
+    ///
+    /// The credential store cannot be read.
     pub fn new(inner: Arc<dyn KeychainStore>, kdf: Kdf) -> Result<Self> {
         let exists = inner.get(RECORD)?.is_some();
         Ok(Self {
@@ -182,6 +200,7 @@ impl Vault {
         })
     }
 
+    #[must_use]
     pub fn state(&self) -> VaultState {
         if !self.exists.load(Ordering::SeqCst) {
             VaultState::New
@@ -192,23 +211,54 @@ impl Vault {
         }
     }
 
+    /// [`Vault::state`] without waiting, for `Debug`: `None` while the lock
+    /// is held by a writer or was poisoned.
+    pub(crate) fn state_now(&self) -> Option<VaultState> {
+        if !self.exists.load(Ordering::SeqCst) {
+            return Some(VaultState::New);
+        }
+        let open = self.open.try_read().ok()?;
+        let unlocked = open
+            .as_ref()
+            .is_some_and(|o| !o.over(Utc::now(), Instant::now()));
+        Some(if unlocked {
+            VaultState::Unlocked
+        } else {
+            VaultState::Locked
+        })
+    }
+
     /// Whether the key is still in memory although its time is over.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held the vault's lock.
+    #[must_use]
     pub fn expired(&self) -> bool {
-        let open = self.open.read().unwrap();
+        let open = self.open.read().expect("vault lock poisoned");
         open.as_ref()
             .is_some_and(|o| o.over(Utc::now(), Instant::now()))
     }
 
+    /// # Panics
+    ///
+    /// If a thread panicked while it held the vault's lock.
+    #[must_use]
     pub fn unlocked_until(&self) -> Option<DateTime<Utc>> {
-        let open = self.open.read().unwrap();
+        let open = self.open.read().expect("vault lock poisoned");
         open.as_ref()
             .filter(|o| !o.over(Utc::now(), Instant::now()))
             .map(Open::until)
     }
 
     /// How long until the unlock ends; zero if it is over. `None`: locked.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held the vault's lock.
+    #[must_use]
     pub fn remaining(&self) -> Option<Duration> {
-        let open = self.open.read().unwrap();
+        let open = self.open.read().expect("vault lock poisoned");
         open.as_ref().map(|o| {
             let wall = (o.until() - Utc::now()).to_std().unwrap_or_default();
             wall.min(o.lasts.saturating_sub(o.since_mono.elapsed()))
@@ -216,6 +266,11 @@ impl Vault {
     }
 
     /// Set the first password, and leave the vault open for `lasts`.
+    ///
+    /// # Errors
+    ///
+    /// A password is already set, the new one is too weak, or the credential
+    /// store or the system's random source fails.
     pub fn create(&self, password: &Secret, lasts: Duration) -> Result<()> {
         if self.exists.load(Ordering::SeqCst) {
             return Err(invalid("a password is already set"));
@@ -231,6 +286,11 @@ impl Vault {
 
     /// Open the vault. `judge` hears whether `settings` are what
     /// [`Vault::sign`] last signed, before anything can use the key.
+    ///
+    /// # Errors
+    ///
+    /// The password is wrong, none is set, or the credential store fails or
+    /// holds something damaged.
     pub fn unlock(
         &self,
         password: &Secret,
@@ -244,7 +304,7 @@ impl Vault {
             [Some(&keys.key), keys.old.as_ref()]
                 .into_iter()
                 .flatten()
-                .any(|key| s.expose() == tag(key, settings))
+                .any(|key| verify_tag(key, settings, s.expose()))
         }));
         self.hold(keys, lasts);
         Ok(())
@@ -252,15 +312,26 @@ impl Vault {
 
     /// The tag over the settings file, made with a key only the password
     /// leads to. Kept with [`Vault::keep_signature`] once the file is saved.
+    ///
+    /// # Errors
+    ///
+    /// The vault is locked.
     pub fn sign(&self, settings: &[u8]) -> Result<String> {
         Ok(tag(&self.keys()?.key, settings))
     }
 
+    /// # Errors
+    ///
+    /// The credential store fails.
     pub fn keep_signature(&self, tag: String) -> Result<()> {
         self.inner.set(SIGNATURE, Secret::new(tag))
     }
 
     /// Whether a value is stored under `name`. Needs no password.
+    ///
+    /// # Errors
+    ///
+    /// The credential store fails.
     pub fn has(&self, name: &str) -> Result<bool> {
         Ok(self.inner.get(name)?.is_some())
     }
@@ -272,6 +343,15 @@ impl Vault {
     /// The one write of the record makes the change. Before it the old
     /// password works; after it the new one does, and the record still
     /// holds the old key until [`Vault::finish_change`] got through.
+    ///
+    /// # Errors
+    ///
+    /// The current password is wrong, the new one is too weak, the vault is
+    /// locked with a change unfinished, or the credential store fails.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held the vault's lock.
     pub fn change_password(
         &self,
         current: &Secret,
@@ -286,7 +366,7 @@ impl Vault {
         let mut key = Key::default();
         random(&mut *key)?;
         self.write_record(new, &key, Some(&now.key))?;
-        if let Some(open) = self.open.write().unwrap().as_mut() {
+        if let Some(open) = self.open.write().expect("vault lock poisoned").as_mut() {
             open.keys = Keys {
                 key,
                 old: Some(now.key),
@@ -300,6 +380,14 @@ impl Vault {
 
     /// Seal every value in `names` under the current key and forget the one
     /// before. Does nothing when no password change is unfinished.
+    ///
+    /// # Errors
+    ///
+    /// The vault is locked, or the credential store fails.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held the vault's lock.
     pub fn finish_change(&self, names: &[String], settings: &[u8]) -> Result<()> {
         let keys = self.keys()?;
         let Some(old) = &keys.old else {
@@ -312,35 +400,52 @@ impl Vault {
             if decrypt(&keys.key, name, &bytes).is_some() {
                 continue;
             }
-            match decrypt(old, name, &bytes) {
-                Some(value) => self.set(name, value)?,
-                None => tracing::warn!("a stored value cannot be read and stays as it is"),
+            if let Some(value) = decrypt(old, name, &bytes) {
+                self.set(name, value)?;
+            } else {
+                tracing::warn!("a stored value cannot be read and stays as it is");
             }
         }
         self.keep_signature(self.sign(settings)?)?;
         let mut record = self.record()?;
         (record.old_nonce, record.old_key) = (None, None);
         self.keep_record(&record)?;
-        if let Some(open) = self.open.write().unwrap().as_mut() {
+        if let Some(open) = self.open.write().expect("vault lock poisoned").as_mut() {
             open.keys.old = None;
         }
         Ok(())
     }
 
     /// Forget the key. `false`: there was none.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held the vault's lock.
     pub fn lock(&self) -> bool {
-        self.open.write().unwrap().take().is_some()
+        self.open
+            .write()
+            .expect("vault lock poisoned")
+            .take()
+            .is_some()
     }
 
     /// Change how long this unlock lasts, counted from when it began.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held the vault's lock.
     pub fn set_lifetime(&self, lasts: Duration) {
-        if let Some(open) = self.open.write().unwrap().as_mut() {
+        if let Some(open) = self.open.write().expect("vault lock poisoned").as_mut() {
             open.lasts = lasts;
         }
     }
 
     /// Delete the password and with it the vault key. Values left behind
     /// can never be read again.
+    ///
+    /// # Errors
+    ///
+    /// The credential store fails.
     pub fn destroy(&self) -> Result<()> {
         self.lock();
         self.inner.delete(SIGNATURE)?;
@@ -350,7 +455,7 @@ impl Vault {
     }
 
     fn hold(&self, keys: Keys, lasts: Duration) {
-        *self.open.write().unwrap() = Some(Open {
+        *self.open.write().expect("vault lock poisoned") = Some(Open {
             keys,
             since_wall: Utc::now(),
             since_mono: Instant::now(),
@@ -359,7 +464,7 @@ impl Vault {
     }
 
     fn keys(&self) -> Result<Keys> {
-        let open = self.open.read().unwrap();
+        let open = self.open.read().expect("vault lock poisoned");
         open.as_ref()
             .filter(|o| !o.over(Utc::now(), Instant::now()))
             .map(|o| Keys {
@@ -373,7 +478,7 @@ impl Vault {
         let mut salt = [0u8; 16];
         random(&mut salt)?;
         let wrapper = derive(password, &salt, self.kdf)?;
-        let (nonce, wrapped) = seal(&wrapper, RECORD_AAD, &**key)?;
+        let (nonce, ciphertext) = seal(&wrapper, RECORD_AAD, &**key)?;
         let old = old.map(|old| seal(key, OLD_AAD, &**old)).transpose()?;
         let record = Record {
             version: 1,
@@ -382,7 +487,7 @@ impl Vault {
             lanes: self.kdf.lanes,
             salt: B64.encode(salt),
             nonce: B64.encode(nonce),
-            key: B64.encode(wrapped),
+            key: B64.encode(ciphertext),
             old_nonce: old.as_ref().map(|(nonce, _)| B64.encode(nonce)),
             old_key: old.map(|(_, sealed)| B64.encode(sealed)),
         };
@@ -558,14 +663,45 @@ impl KeychainStore for Vault {
 }
 
 /// HMAC-SHA256 of the settings under a key derived from the vault key.
-fn tag(key: &Key, settings: &[u8]) -> String {
-    let hmac = |key: &[u8], data: &[u8]| {
+fn settings_mac(key: &Key, settings: &[u8]) -> Hmac<Sha256> {
+    let mac = |key: &[u8], data: &[u8]| {
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes any length");
         mac.update(data);
-        Zeroizing::new(mac.finalize().into_bytes().to_vec())
+        mac
     };
-    let derived = hmac(&**key, b"agentkeys settings v1");
-    crate::hex(&hmac(&derived, settings))
+    let derived = Zeroizing::new(
+        mac(&**key, b"agentkeys settings v1")
+            .finalize()
+            .into_bytes()
+            .to_vec(),
+    );
+    mac(&derived, settings)
+}
+
+/// The tag over the settings, as lowercase hex.
+fn tag(key: &Key, settings: &[u8]) -> String {
+    crate::hex(&settings_mac(key, settings).finalize().into_bytes())
+}
+
+/// Whether `stored_hex` is the tag over `settings`, compared in constant
+/// time.
+fn verify_tag(key: &Key, settings: &[u8], stored_hex: &str) -> bool {
+    from_hex(stored_hex)
+        .is_some_and(|stored| settings_mac(key, settings).verify_slice(&stored).is_ok())
+}
+
+/// 32 bytes from exactly 64 hex digits.
+fn from_hex(text: &str) -> Option<[u8; 32]> {
+    let digits = text.as_bytes();
+    let mut out = [0u8; 32];
+    if digits.len() != 2 * out.len() {
+        return None;
+    }
+    let digit = |d: u8| char::from(d).to_digit(16);
+    for (byte, pair) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = u8::try_from(digit(pair[0])? * 16 + digit(pair[1])?).ok()?;
+    }
+    Some(out)
 }
 
 fn to_key(bytes: &[u8]) -> Result<Key> {
@@ -586,7 +722,10 @@ fn decrypt(key: &Key, name: &str, bytes: &[u8]) -> Option<Secret> {
 }
 
 fn check_password(password: &Secret) -> Result<()> {
-    let chars: Vec<char> = password.expose().chars().collect();
+    // Room for every character from the start: growing would leave copies
+    // behind that nothing wipes.
+    let mut chars = Zeroizing::new(Vec::<u32>::with_capacity(password.expose().len()));
+    chars.extend(password.expose().chars().map(u32::from));
     if chars.len() < MIN_PASSWORD {
         return Err(invalid(&format!(
             "use a password of at least {MIN_PASSWORD} characters"
@@ -614,12 +753,17 @@ fn check_password(password: &Secret) -> Result<()> {
 fn derive(password: &Secret, salt: &[u8], kdf: Kdf) -> Result<Key> {
     let failed = |_| WardenError::Keychain("could not derive a key from the password".into());
     let params = Params::new(kdf.memory_kib, kdf.passes, kdf.lanes, Some(32)).map_err(failed)?;
-    let mut memory = vec![Block::default(); params.block_count()];
+    // Wiped on every way out.
+    let mut memory = Zeroizing::new(vec![Block::default(); params.block_count()]);
     let mut key = Key::default();
-    let done = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into_with_memory(password.expose().as_bytes(), salt, &mut *key, &mut memory);
-    memory.iter_mut().for_each(Zeroize::zeroize);
-    done.map_err(failed)?;
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into_with_memory(
+            password.expose().as_bytes(),
+            salt,
+            &mut *key,
+            memory.as_mut_slice(),
+        )
+        .map_err(failed)?;
     Ok(key)
 }
 
@@ -722,7 +866,7 @@ mod tests {
             }
         }
         let parts = Vault::other_parts("secret/a", &raw(&kc, "secret/a"));
-        assert!(!parts.is_empty());
+        assert_ne!(parts, Vec::<String>::new());
         // A shorter value, and then none, leave no part behind.
         vault.set("secret/a", Secret::new("short".into())).unwrap();
         assert!(parts.iter().all(|p| kc.get(p).unwrap().is_none()));
@@ -754,6 +898,28 @@ mod tests {
         let err = vault.get("secret/a").unwrap_err().to_string();
         assert!(err.contains("locked") && !err.contains("secret/"), "{err}");
         assert!(vault.set("secret/a", Secret::new("v".into())).is_err());
+    }
+
+    #[test]
+    fn only_the_right_tag_verifies() {
+        let key = Key::default();
+        let good = tag(&key, b"settings");
+        assert!(verify_tag(&key, b"settings", &good));
+        assert!(!verify_tag(&key, b"other settings", &good));
+        for wrong_length in ["", &good[..62], &format!("{good}00")] {
+            assert!(!verify_tag(&key, b"settings", wrong_length));
+        }
+        for bad_digit in ["g", "+", " "] {
+            let bad = format!("{}{bad_digit}", &good[..63]);
+            assert!(!verify_tag(&key, b"settings", &bad), "{bad}");
+        }
+        assert!(!verify_tag(&key, b"settings", &"\u{e9}".repeat(32)));
+        let bytes = from_hex(&good).unwrap();
+        for bit in 0..256 {
+            let mut flipped = bytes;
+            flipped[bit / 8] ^= 1 << (bit % 8);
+            assert!(!verify_tag(&key, b"settings", &crate::hex(&flipped)));
+        }
     }
 
     #[test]

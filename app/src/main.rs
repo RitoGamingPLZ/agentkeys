@@ -6,6 +6,8 @@
 
 mod child;
 mod commands;
+#[path = "shared/mem.rs"]
+mod mem;
 mod tray;
 mod windows;
 
@@ -46,7 +48,7 @@ impl Core {
     fn broker(&self) -> Result<Arc<Broker>, String> {
         self.broker
             .read()
-            .unwrap()
+            .expect("broker lock poisoned")
             .clone()
             .ok_or_else(|| "agentkeys could not open its data yet".to_string())
     }
@@ -67,7 +69,7 @@ impl Core {
     }
 
     fn set_problem(&self, problem: Option<String>) {
-        let mut current = self.problem.lock().unwrap();
+        let mut current = self.problem.lock().expect("problem lock poisoned");
         if *current != problem {
             if let Some(problem) = &problem {
                 tracing::warn!("{problem}");
@@ -124,24 +126,18 @@ impl Core {
                 self.tray.send_modify(|_| {});
             }
             // The windows end when their pipes close.
-            tray::Action::Quit => std::process::exit(0),
+            tray::Action::Quit => {
+                if let Ok(broker) = self.broker() {
+                    broker.lock();
+                }
+                std::process::exit(0)
+            }
         }
     }
 }
 
-/// Make glibc give memory back. By default it keeps a heap for each thread,
-/// and after one large block was freed it stops returning blocks of that size.
-fn keep_memory_small() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: plain settings of the allocator, before any other thread.
-    unsafe {
-        libc::mallopt(libc::M_ARENA_MAX, 1);
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
-    }
-}
-
 fn main() {
-    keep_memory_small();
+    mem::keep_memory_small();
     let hidden = std::env::args().any(|a| a == HIDDEN);
     let dir = data_dir();
     let first_start = dir.as_ref().is_some_and(|d| !d.exists());
@@ -187,8 +183,12 @@ fn main() {
     }
     let actions = core.clone();
     tray::run(runtime.handle(), tray_state, move |action| {
-        actions.tray_action(action)
+        actions.tray_action(action);
     });
+    // Windows leaves its message loop to quit: lock here too.
+    if let Ok(broker) = core.broker() {
+        broker.lock();
+    }
 }
 
 /// Open the data and serve agents. Does nothing if that already happened.
@@ -211,7 +211,7 @@ fn start(core: &Arc<Core>) {
     match opened {
         None => return,
         Some(Ok(broker)) => {
-            *core.problem.lock().unwrap() = None;
+            *core.problem.lock().expect("problem lock poisoned") = None;
             // On from the start; the person can turn it off in Settings.
             if core.first_start && !cfg!(debug_assertions) {
                 let _ = commands::autostart(core, true);
@@ -222,7 +222,7 @@ fn start(core: &Arc<Core>) {
             core.runtime
                 .spawn(windows::follow_questions(core.clone(), broker));
         }
-        Some(Err(e)) => *core.problem.lock().unwrap() = Some(e),
+        Some(Err(e)) => *core.problem.lock().expect("problem lock poisoned") = Some(e),
     }
     core.ui.changed();
 }
@@ -235,13 +235,13 @@ fn fill<T: Clone>(
     opening: &Mutex<()>,
     open: impl FnOnce() -> Result<T, String>,
 ) -> Option<Result<T, String>> {
-    let _opening = opening.lock().unwrap();
-    if slot.read().unwrap().is_some() {
+    let _opening = opening.lock().expect("opening lock poisoned");
+    if slot.read().expect("slot lock poisoned").is_some() {
         return None;
     }
     let opened = open();
     if let Ok(value) = &opened {
-        *slot.write().unwrap() = Some(value.clone());
+        *slot.write().expect("slot lock poisoned") = Some(value.clone());
     }
     Some(opened)
 }
@@ -260,7 +260,7 @@ async fn serve(core: Arc<Core>, broker: Arc<Broker>) {
         };
         let why = ended
             .err()
-            .map_or("it stopped".to_string(), |e| e.to_string());
+            .map_or_else(|| "it stopped".to_string(), |e| e.to_string());
         core.set_problem(Some(format!(
             "Agents cannot connect: port {} of this computer is not available ({why}).",
             server::DEFAULT_PORT

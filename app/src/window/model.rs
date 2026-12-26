@@ -2,7 +2,7 @@
 //! what a form sends.
 
 use crate::shared::text::{block, line};
-pub use agentkeys_channel::{Grant, Level};
+pub(crate) use agentkeys_channel::{Grant, Level};
 use agentkeys_channel::{Hidden, Pending, PendingKind};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::Deserialize;
@@ -11,66 +11,70 @@ use std::collections::BTreeMap;
 
 /// What the core says, as `overview` returns it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Overview {
-    pub ready: bool,
-    pub problem: Option<String>,
-    pub paused: bool,
-    pub changed_outside: bool,
-    pub autostart: bool,
-    pub url: String,
-    pub folder: String,
-    pub version: String,
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what the screens show, not states"
+)]
+pub(crate) struct Overview {
+    pub(crate) ready: bool,
+    pub(crate) problem: Option<String>,
+    pub(crate) paused: bool,
+    pub(crate) changed_outside: bool,
+    pub(crate) autostart: bool,
+    pub(crate) url: String,
+    pub(crate) folder: String,
+    pub(crate) version: String,
     /// "new", "locked" or "unlocked".
-    pub vault: String,
-    pub unlocked_until: Option<DateTime<Utc>>,
-    pub unlock_minutes: u32,
-    pub secrets: Vec<Secret>,
-    pub roles: Vec<Role>,
-    pub pending: Vec<Pending>,
-    pub port_warning: bool,
+    pub(crate) vault: String,
+    pub(crate) unlocked_until: Option<DateTime<Utc>>,
+    pub(crate) unlock_minutes: u32,
+    pub(crate) secrets: Vec<Secret>,
+    pub(crate) roles: Vec<Role>,
+    pub(crate) pending: Vec<Pending>,
+    pub(crate) port_warning: bool,
     /// The agent sessions that are connected. None while locked.
     #[serde(default)]
-    pub sessions: Vec<Session>,
+    pub(crate) sessions: Vec<Session>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Session {
-    pub id: u64,
+pub(crate) struct Session {
+    pub(crate) id: u64,
     /// Its default role, `project/role`.
-    pub role: String,
+    pub(crate) role: String,
     /// The agent program, as it named itself. May be empty.
-    pub client: String,
+    pub(crate) client: String,
     /// The roles the person added to this session.
-    pub extra: Vec<String>,
-    pub opened_at: DateTime<Utc>,
-    pub used_at: DateTime<Utc>,
+    pub(crate) extra: Vec<String>,
+    pub(crate) opened_at: DateTime<Utc>,
+    pub(crate) used_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Secret {
-    pub name: String,
+pub(crate) struct Secret {
+    pub(crate) name: String,
     #[serde(default)]
-    pub description: String,
+    pub(crate) description: String,
     #[serde(default)]
-    pub project: Option<String>,
-    pub base_url: String,
+    pub(crate) project: Option<String>,
+    pub(crate) base_url: String,
     #[serde(default)]
-    pub paths: Vec<String>,
+    pub(crate) paths: Vec<String>,
     #[serde(default)]
-    pub always_ask: bool,
-    pub send: SendAs,
+    pub(crate) always_ask: bool,
+    pub(crate) send: SendAs,
     #[serde(default)]
-    pub headers: BTreeMap<String, String>,
+    pub(crate) headers: BTreeMap<String, String>,
     #[serde(default)]
-    pub form: bool,
+    pub(crate) form: bool,
     #[serde(default)]
-    pub has_value: Option<bool>,
+    pub(crate) has_value: Option<bool>,
 }
 
 /// How the API expects the secret.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub enum SendAs {
+pub(crate) enum SendAs {
     Bearer,
     Header {
         name: String,
@@ -86,19 +90,19 @@ pub enum SendAs {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Role {
-    pub id: String,
-    pub project: String,
-    pub name: String,
-    pub grants: BTreeMap<String, Grant>,
-    pub terminal: bool,
+pub(crate) struct Role {
+    pub(crate) id: String,
+    pub(crate) project: String,
+    pub(crate) name: String,
+    pub(crate) grants: BTreeMap<String, Grant>,
+    pub(crate) terminal: bool,
     /// Names of roles of the same project that every session also gets.
     #[serde(default)]
-    pub also: Vec<String>,
+    pub(crate) also: Vec<String>,
 }
 
 /// As the three choices "No", "Ask me" and "Yes".
-pub fn level_of(index: i32) -> Level {
+pub(crate) fn level_of(index: i32) -> Level {
     match index {
         1 => Level::Ask,
         2 => Level::Allow,
@@ -107,19 +111,19 @@ pub fn level_of(index: i32) -> Level {
 }
 
 /// How long ago, roughly.
-pub fn ago(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub(crate) fn ago(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let seconds = (now - time).num_seconds().max(0);
     match seconds {
         0..60 => "just now".into(),
         60..3600 => format!("{} min ago", seconds / 60),
         3600..86400 => format!("{} h ago", seconds / 3600),
-        86400..172800 => "1 day ago".into(),
+        86400..172_800 => "1 day ago".into(),
         _ => format!("{} days ago", seconds / 86400),
     }
 }
 
 /// The agent program of a session.
-pub fn client_of(session: &Session) -> String {
+pub(crate) fn client_of(session: &Session) -> String {
     match session.client.as_str() {
         "" => "An agent".into(),
         client => line(client),
@@ -127,14 +131,14 @@ pub fn client_of(session: &Session) -> String {
 }
 
 /// The sessions of a role, the oldest first.
-pub fn sessions_of<'a>(o: &'a Overview, role: &str) -> Vec<&'a Session> {
+pub(crate) fn sessions_of<'a>(o: &'a Overview, role: &str) -> Vec<&'a Session> {
     let mut found: Vec<&Session> = o.sessions.iter().filter(|s| s.role == role).collect();
     found.sort_by_key(|s| (s.opened_at, s.id));
     found
 }
 
 /// Who is connected as a role, in one line.
-pub fn connected_line(sessions: &[&Session], now: DateTime<Utc>) -> String {
+pub(crate) fn connected_line(sessions: &[&Session], now: DateTime<Utc>) -> String {
     let session = match sessions {
         [] => return "No agent connected".into(),
         [one] => one,
@@ -145,16 +149,17 @@ pub fn connected_line(sessions: &[&Session], now: DateTime<Utc>) -> String {
         .iter()
         .map(|id| line(id.split_once('/').map_or(id.as_str(), |(_, name)| name)))
         .collect();
-    let extra = match extra.is_empty() {
-        true => String::new(),
-        false => format!(", + {}", extra.join(", ")),
+    let extra = if extra.is_empty() {
+        String::new()
+    } else {
+        format!(", + {}", extra.join(", "))
     };
     let used = ago(session.used_at, now);
     format!("{}, used {used}{extra}", client_of(session))
 }
 
 /// The other roles of a role's project, by name.
-pub fn siblings<'a>(o: &'a Overview, role: &Role) -> Vec<&'a Role> {
+pub(crate) fn siblings<'a>(o: &'a Overview, role: &Role) -> Vec<&'a Role> {
     let mut found: Vec<&Role> = o
         .roles
         .iter()
@@ -166,33 +171,33 @@ pub fn siblings<'a>(o: &'a Overview, role: &Role) -> Vec<&'a Role> {
 
 /// One recorded call.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Event {
-    pub created_at: DateTime<Utc>,
+pub(crate) struct Event {
+    pub(crate) created_at: DateTime<Utc>,
     #[serde(default)]
-    pub session: Option<String>,
+    pub(crate) session: Option<String>,
     #[serde(default)]
-    pub client: Option<String>,
-    pub preset: String,
-    pub summary: String,
-    pub decision: Option<String>,
+    pub(crate) client: Option<String>,
+    pub(crate) preset: String,
+    pub(crate) summary: String,
+    pub(crate) decision: Option<String>,
     /// How the call ended. Only whether it did matters here.
     #[serde(default)]
-    pub outcome: Option<Value>,
+    pub(crate) outcome: Option<Value>,
     #[serde(default)]
-    pub answered_in: Option<String>,
+    pub(crate) answered_in: Option<String>,
 }
 
 /// A service people know: what choosing it fills in.
-pub struct Service {
-    pub label: &'static str,
-    pub name: &'static str,
-    pub address: &'static str,
+pub(crate) struct Service {
+    pub(crate) label: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) address: &'static str,
     /// The header that takes the secret; `None`: `Authorization: Bearer`.
-    pub header: Option<&'static str>,
+    pub(crate) header: Option<&'static str>,
     /// A fixed header it wants with every request.
-    pub fixed: Option<(&'static str, &'static str)>,
+    pub(crate) fixed: Option<(&'static str, &'static str)>,
     /// Bodies are sent as form data.
-    pub form: bool,
+    pub(crate) form: bool,
 }
 
 const fn service(label: &'static str, name: &'static str, address: &'static str) -> Service {
@@ -208,7 +213,7 @@ const fn service(label: &'static str, name: &'static str, address: &'static str)
 
 /// Addresses come from this list or from the person, never from an agent:
 /// a wrong one would send the secret to someone else.
-pub const SERVICES: &[Service] = &[
+pub(crate) const SERVICES: &[Service] = &[
     Service {
         header: Some("x-api-key"),
         fixed: Some(("anthropic-version", "2026-10-21")),
@@ -257,7 +262,7 @@ pub const SERVICES: &[Service] = &[
 ];
 
 /// `name: value` per line, as the form shows the fixed headers.
-pub fn header_lines(headers: &BTreeMap<String, String>) -> String {
+pub(crate) fn header_lines(headers: &BTreeMap<String, String>) -> String {
     let lines: Vec<String> = headers.iter().map(|(n, v)| format!("{n}: {v}")).collect();
     lines.join("\n")
 }
@@ -278,7 +283,7 @@ fn parse_headers(text: &str) -> Result<BTreeMap<String, String>, &'static str> {
 
 /// What may be done with an address an agent gave.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Offered {
+pub(crate) enum Offered {
     /// The person may take it over with a click.
     Use,
     /// It is not where this known service is.
@@ -287,7 +292,7 @@ pub enum Offered {
     Unclear,
 }
 
-pub fn offered_address(url: &str, known: Option<&Service>) -> Offered {
+pub(crate) fn offered_address(url: &str, known: Option<&Service>) -> Offered {
     let parsed = url::Url::parse(url).ok();
     if let Some(service) = known {
         let at = |u: &url::Url| (u.host_str().map(str::to_string), u.port());
@@ -305,14 +310,15 @@ pub fn offered_address(url: &str, known: Option<&Service>) -> Offered {
             && u.query().is_none()
             && u.fragment().is_none()
     });
-    match plain && fits {
-        true => Offered::Use,
-        false => Offered::Unclear,
+    if plain && fits {
+        Offered::Use
+    } else {
+        Offered::Unclear
     }
 }
 
 /// The known service an agent asked for by name, if any.
-pub fn guess_service(wanted: &str) -> Option<usize> {
+pub(crate) fn guess_service(wanted: &str) -> Option<usize> {
     let wanted = wanted.to_lowercase();
     SERVICES.iter().position(|s| {
         let first = s.label.split(' ').next().unwrap_or(s.label).to_lowercase();
@@ -321,7 +327,7 @@ pub fn guess_service(wanted: &str) -> Option<usize> {
 }
 
 /// `base`, or `base-2` and so on when a secret has that name already.
-pub fn free_name(secrets: &[Secret], base: &str) -> String {
+pub(crate) fn free_name(secrets: &[Secret], base: &str) -> String {
     let taken = |name: &str| secrets.iter().any(|s| s.name == name);
     let mut name = base.to_string();
     let mut n = 2;
@@ -334,26 +340,26 @@ pub fn free_name(secrets: &[Secret], base: &str) -> String {
 
 /// The secret form, as typed.
 #[derive(Default)]
-pub struct SecretInput {
-    pub name: String,
-    pub project: String,
-    pub value: Hidden,
-    pub address: String,
-    pub description: String,
-    pub paths: String,
-    pub always_ask: bool,
+pub(crate) struct SecretInput {
+    pub(crate) name: String,
+    pub(crate) project: String,
+    pub(crate) value: Hidden,
+    pub(crate) address: String,
+    pub(crate) description: String,
+    pub(crate) paths: String,
+    pub(crate) always_ask: bool,
     /// Bearer, header, basic, query.
-    pub how: i32,
-    pub how_name: String,
-    pub prefix: String,
+    pub(crate) how: i32,
+    pub(crate) how_name: String,
+    pub(crate) prefix: String,
     /// Fixed headers, `name: value` per line.
-    pub headers: String,
+    pub(crate) headers: String,
     /// Bodies go as form data.
-    pub form: bool,
+    pub(crate) form: bool,
 }
 
 /// The arguments of `save_secret`: the entry and the value, if one was typed.
-pub fn secret_entry(f: SecretInput) -> Result<(Value, Option<Hidden>), &'static str> {
+pub(crate) fn secret_entry(f: SecretInput) -> Result<(Value, Option<Hidden>), &'static str> {
     let how_name = f.how_name.trim();
     let send = match f.how {
         1 => {
@@ -386,7 +392,7 @@ pub fn secret_entry(f: SecretInput) -> Result<(Value, Option<Hidden>), &'static 
 }
 
 /// The roles that may use a secret.
-pub fn used_by<'a>(roles: &'a [Role], secret: &str) -> Vec<&'a str> {
+pub(crate) fn used_by<'a>(roles: &'a [Role], secret: &str) -> Vec<&'a str> {
     let also = |r: &Role, o: &Role| r.project == o.project && r.also.contains(&o.name);
     let own = |r: &Role| r.grants.contains_key(secret);
     roles
@@ -399,7 +405,7 @@ pub fn used_by<'a>(roles: &'a [Role], secret: &str) -> Vec<&'a str> {
 const NO_ACCESS: &str = "No access";
 
 /// What the role itself may do, and the roles it also gets.
-pub fn role_access(role: &Role) -> String {
+pub(crate) fn role_access(role: &Role) -> String {
     let own = access_summary(&role.grants);
     match role.also.as_slice() {
         [] => own,
@@ -436,7 +442,7 @@ fn matches(query: &str, texts: &[&str]) -> bool {
 }
 
 /// The secrets that match the search, by name.
-pub fn found_secrets<'a>(o: &'a Overview, search: &str) -> Vec<&'a Secret> {
+pub(crate) fn found_secrets<'a>(o: &'a Overview, search: &str) -> Vec<&'a Secret> {
     let query = search.trim().to_lowercase();
     let mut found: Vec<&Secret> = o
         .secrets
@@ -450,7 +456,7 @@ pub fn found_secrets<'a>(o: &'a Overview, search: &str) -> Vec<&'a Secret> {
     found
 }
 
-pub fn found_roles<'a>(o: &'a Overview, search: &str) -> Vec<&'a Role> {
+pub(crate) fn found_roles<'a>(o: &'a Overview, search: &str) -> Vec<&'a Role> {
     let query = search.trim().to_lowercase();
     let mut found: Vec<&Role> = o
         .roles
@@ -461,7 +467,7 @@ pub fn found_roles<'a>(o: &'a Overview, search: &str) -> Vec<&'a Role> {
     found
 }
 
-pub fn projects(o: &Overview) -> Vec<String> {
+pub(crate) fn projects(o: &Overview) -> Vec<String> {
     let mut all: Vec<String> = o
         .roles
         .iter()
@@ -476,7 +482,7 @@ pub fn projects(o: &Overview) -> Vec<String> {
 
 /// Read and change for "Reader", "Builder", "Careful", "Trusted" and
 /// "Nothing".
-pub const KINDS: [(Level, Level); 5] = [
+pub(crate) const KINDS: [(Level, Level); 5] = [
     (Level::Allow, Level::Off),
     (Level::Allow, Level::Ask),
     (Level::Ask, Level::Ask),
@@ -485,7 +491,7 @@ pub const KINDS: [(Level, Level); 5] = [
 ];
 
 /// The secrets a role of `project` could have.
-pub fn grantable<'a>(secrets: &'a [Secret], project: &str) -> Vec<&'a Secret> {
+pub(crate) fn grantable<'a>(secrets: &'a [Secret], project: &str) -> Vec<&'a Secret> {
     secrets
         .iter()
         .filter(|s| {
@@ -497,7 +503,7 @@ pub fn grantable<'a>(secrets: &'a [Secret], project: &str) -> Vec<&'a Secret> {
 }
 
 /// The `grants` argument: only those that give something.
-pub fn grants_value(grants: &BTreeMap<String, Grant>) -> Value {
+pub(crate) fn grants_value(grants: &BTreeMap<String, Grant>) -> Value {
     let given: Map<String, Value> = grants
         .iter()
         .filter(|(_, g)| g.read != Level::Off || g.write != Level::Off)
@@ -506,7 +512,7 @@ pub fn grants_value(grants: &BTreeMap<String, Grant>) -> Value {
     Value::Object(given)
 }
 
-pub fn decision_text(event: &Event) -> String {
+pub(crate) fn decision_text(event: &Event) -> String {
     let decision = event.decision.as_deref().unwrap_or("");
     let words = match decision {
         "approved" => "You allowed it",
@@ -529,7 +535,7 @@ pub fn decision_text(event: &Event) -> String {
 }
 
 /// "14:05" today, "Mon 14:05" otherwise, in this computer's time.
-pub fn when<Z: TimeZone>(time: DateTime<Utc>, now: DateTime<Z>) -> String
+pub(crate) fn when<Z: TimeZone>(time: DateTime<Utc>, now: &DateTime<Z>) -> String
 where
     Z::Offset: std::fmt::Display,
 {
@@ -541,32 +547,32 @@ where
     }
 }
 
-pub fn until_text(unlocked_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+pub(crate) fn until_text(unlocked_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     unlocked_until.map_or(String::new(), |t| {
-        format!("Unlocked until {}", when(t, now.with_timezone(&Local)))
+        format!("Unlocked until {}", when(t, &now.with_timezone(&Local)))
     })
 }
 
-pub fn event_time(time: DateTime<Utc>) -> String {
+pub(crate) fn event_time(time: DateTime<Utc>) -> String {
     time.with_timezone(&Local)
         .format("%Y-%m-%d %H:%M")
         .to_string()
 }
 
 /// Who asks.
-pub fn asker(q: &Pending) -> String {
+pub(crate) fn asker(q: &Pending) -> String {
     crate::shared::text::asker(q)
 }
 
 /// Why the data cannot be shown.
-pub fn problem_text(o: &Overview) -> String {
+pub(crate) fn problem_text(o: &Overview) -> String {
     o.problem
         .clone()
         .unwrap_or_else(|| "The data could not be opened.".into())
 }
 
 /// The check before a new password is sent; the core says why one is too weak.
-pub fn password_problem(first: &str, again: &str, new: bool) -> Option<&'static str> {
+pub(crate) fn password_problem(first: &str, again: &str, new: bool) -> Option<&'static str> {
     let short = first.chars().count() < 10;
     let what = match (short, first == again, new) {
         (true, _, false) => "Use at least 10 characters for the new password.",
@@ -579,20 +585,20 @@ pub fn password_problem(first: &str, again: &str, new: bool) -> Option<&'static 
 }
 
 /// One way to connect an agent.
-pub struct Way {
-    pub label: &'static str,
-    pub hint: &'static str,
+pub(crate) struct Way {
+    pub(crate) label: &'static str,
+    pub(crate) hint: &'static str,
     /// Holds the token, unless the agent reads it from `env`: wiped when
     /// dropped.
-    pub code: Hidden,
+    pub(crate) code: Hidden,
     /// The file it goes into holds the token and belongs in `.gitignore`.
-    pub ignore_file: bool,
+    pub(crate) ignore_file: bool,
     /// The `.env` file that takes the token, and the line for it.
-    pub env: Option<(&'static str, Hidden)>,
+    pub(crate) env: Option<(&'static str, Hidden)>,
 }
 
 /// The settings for each kind of agent. `token` is a role's, shown this once.
-pub fn connect_ways(url: &str, token: &str) -> Vec<Way> {
+pub(crate) fn connect_ways(url: &str, token: &str) -> Vec<Way> {
     let auth = Hidden::new(format!("Bearer {token}"));
     let auth: &str = &auth;
     let headers = json!({"Authorization": auth});
@@ -667,7 +673,7 @@ pub fn connect_ways(url: &str, token: &str) -> Vec<Way> {
             "OpenCode",
             "Put this in opencode.json in the project folder:",
             pretty(
-                json!({"mcp": {"agentkeys": {"type": "remote", "url": url, "oauth": false, "headers": headers, "timeout": 150000}}}),
+                json!({"mcp": {"agentkeys": {"type": "remote", "url": url, "oauth": false, "headers": headers, "timeout": 150_000}}}),
             ),
         ),
         in_project(
@@ -691,7 +697,7 @@ pub fn connect_ways(url: &str, token: &str) -> Vec<Way> {
 }
 
 /// The lines of one row of the activity.
-pub fn event_row(e: &Event) -> [String; 6] {
+pub(crate) fn event_row(e: &Event) -> [String; 6] {
     [
         event_time(e.created_at),
         line(e.session.as_deref().unwrap_or("")),
@@ -703,12 +709,12 @@ pub fn event_row(e: &Event) -> [String; 6] {
 }
 
 /// The key of a question in the window.
-pub fn question_key(q: &Pending) -> String {
+pub(crate) fn question_key(q: &Pending) -> String {
     format!("q{}", q.id)
 }
 
 /// Questions the window shows: all but the unlock ones.
-pub fn questions(o: &Overview) -> impl Iterator<Item = &Pending> {
+pub(crate) fn questions(o: &Overview) -> impl Iterator<Item = &Pending> {
     o.pending
         .iter()
         .filter(|q| !matches!(q.kind, PendingKind::Unlock { .. }))
@@ -884,9 +890,9 @@ mod tests {
     #[test]
     fn times_and_decisions_read_as_before() {
         let now: DateTime<Utc> = "2026-12-26T12:00:00Z".parse().unwrap();
-        assert_eq!(when("2026-12-26T09:05:00Z".parse().unwrap(), now), "09:05");
+        assert_eq!(when("2026-12-26T09:05:00Z".parse().unwrap(), &now), "09:05");
         assert_eq!(
-            when("2026-12-27T09:05:00Z".parse().unwrap(), now),
+            when("2026-12-27T09:05:00Z".parse().unwrap(), &now),
             "Sun 09:05"
         );
         let mut event = Event {

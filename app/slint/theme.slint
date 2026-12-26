@@ -5,6 +5,8 @@ import { ScrollView, Palette } from "std-widgets.slint";
 import "fonts/Inter-Regular.ttf";
 import "fonts/Inter-SemiBold.ttf";
 
+export enum Tone { info, warning, error }
+
 export global Look {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
     out property <color> canvas: dark ? #1f1f1f : #fafafa;
@@ -30,6 +32,18 @@ export global Look {
     out property <color> bad-soft: dark ? #3f1d21 : #fdf3f4;
     out property <color> good: dark ? #7ad67a : #0e700e;
     out property <color> code: dark ? #1a1a1a : #f5f5f5;
+    // The mark, the same in both schemes.
+    out property <color> brand: #0f6cbd;
+    out property <color> on-brand: #ffffff;
+    out property <color> pressed: dark ? #454545 : #e0e0e0;
+    out property <color> accent-pressed: dark ? #8fc3f8 : #0c3b5e;
+    out property <color> bad-hover: #b10e1c;
+    out property <color> bad-pressed: #8a0b16;
+    out property <color> on-bad: #ffffff;
+    // Behind the side panel, and the shadows.
+    out property <color> scrim: #00000059;
+    out property <color> shadow: #0003;
+    out property <color> shadow-strong: #0004;
     // A monospace family of this system; set by the program.
     in property <string> mono;
 }
@@ -76,11 +90,11 @@ export component Mark inherits Rectangle {
     height: size;
     horizontal-stretch: 0;
     border-radius: size / 4;
-    background: #0f6cbd;
+    background: Look.brand;
     Icon {
         width: root.size * 0.64;
         height: self.width;
-        stroke: white;
+        stroke: Look.on-brand;
         stroke-width: 1.3px * (root.size / 28px);
         commands: Icons.key;
     }
@@ -151,6 +165,7 @@ export component Button inherits Rectangle {
     callback clicked;
     out property <bool> has-focus <=> scope.has-focus;
     public function grab() { scope.focus(); }
+    forward-focus: scope;
 
     horizontal-stretch: 0;
     vertical-stretch: 0;
@@ -159,8 +174,10 @@ export component Button inherits Rectangle {
     border-radius: 4px;
     border-width: subtle ? 0px : 1px;
     border-color: primary ? Look.accent : destroy ? Look.bad-fill : Look.control;
-    background: touch.has-hover && enabled
-        ? (primary ? Look.accent-hover : destroy ? #b10e1c : Look.hover)
+    background: touch.pressed && enabled
+        ? (primary ? Look.accent-pressed : destroy ? Look.bad-pressed : Look.pressed)
+        : touch.has-hover && enabled
+        ? (primary ? Look.accent-hover : destroy ? Look.bad-hover : Look.hover)
         : (primary ? Look.accent : destroy ? Look.bad-fill : subtle ? transparent : Look.surface);
     opacity: enabled ? 1 : 0.45;
     accessible-role: button;
@@ -181,7 +198,7 @@ export component Button inherits Rectangle {
             text: root.text;
             overflow: root.elides ? elide : clip;
             vertical-alignment: center;
-            color: root.primary ? Look.on-accent : root.destroy ? #ffffff : root.danger ? Look.bad : Look.ink;
+            color: root.primary ? Look.on-accent : root.destroy ? Look.on-bad : root.danger ? Look.bad : Look.ink;
             font-weight: root.subtle || root.small ? 400 : 600;
             font-size: root.small ? 12.5px : 14px;
             accessible-role: none;
@@ -206,10 +223,12 @@ export component Link inherits Rectangle {
     callback clicked;
     callback other-key(string) -> bool;
     public function grab() { scope.focus(); }
+    forward-focus: scope;
     min-height: max(20px, words.min-height);
     preferred-width: words.preferred-width;
     accessible-role: button;
     accessible-label: label;
+    accessible-enabled: !blocked;
     accessible-action-default => { if !blocked { clicked(); } }
     words := Text {
         x: 0px;
@@ -261,6 +280,7 @@ export component Code inherits Rectangle {
     in property <string> text;
     in property <string> label;
     in property <string> family: Look.mono;
+    forward-focus: input;
     public function copy-all() {
         input.select-all();
         input.copy();
@@ -327,6 +347,10 @@ export component ReadBox inherits Rectangle {
     changed ask => { looked(); }
     init => { looked(); }
 
+    forward-focus: scope;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+
     public function top() { sv.content-y = 0px; }
     function scroll-by(d: length) {
         sv.content-y = clamp(sv.content-y - d, min(0px, sv.visible-height - sv.content-height), 0px);
@@ -341,7 +365,6 @@ export component ReadBox inherits Rectangle {
         else { return false; }
         return true;
     }
-
 
     sv := ScrollView {
         content-width: self.visible-width;

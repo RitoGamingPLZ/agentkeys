@@ -28,7 +28,7 @@ impl Drop for RawModeGuard {
 }
 
 /// Read a vault password from an interactive terminal without echoing it.
-pub fn read_password(prompt: &str) -> Result<Secret> {
+pub(crate) fn read_password(prompt: &str) -> Result<Secret> {
     if !io::stdin().is_terminal() {
         bail!(
             "a password must be typed in an interactive terminal, never piped or passed as an argument"
@@ -38,7 +38,7 @@ pub fn read_password(prompt: &str) -> Result<Secret> {
 }
 
 /// Read a secret value. Uses masked input on a terminal, or one line from stdin.
-pub fn read_secret_value(prompt: &str) -> Result<Secret> {
+pub(crate) fn read_secret_value(prompt: &str) -> Result<Secret> {
     if io::stdin().is_terminal() {
         return read_masked(prompt);
     }
@@ -52,7 +52,7 @@ pub fn read_secret_value(prompt: &str) -> Result<Secret> {
 }
 
 /// Read a yes/no confirmation from an interactive terminal.
-pub fn confirm(prompt: &str) -> Result<bool> {
+pub(crate) fn confirm(prompt: &str) -> Result<bool> {
     if !io::stdin().is_terminal() {
         bail!("confirmation needs an interactive terminal");
     }
@@ -71,8 +71,9 @@ fn read_masked(prompt: &str) -> Result<Secret> {
     let mut stderr = io::stderr();
     write!(stderr, "{prompt}")?;
     stderr.flush()?;
-    let _guard = RawModeGuard::enter()?;
-    let mut buf = Zeroizing::new(String::new());
+    let guard = RawModeGuard::enter()?;
+    // Room from the start: a growing buffer leaves copies of itself behind.
+    let mut buf = Zeroizing::new(String::with_capacity(256));
     loop {
         if let Event::Key(KeyEvent {
             code,
@@ -86,22 +87,23 @@ fn read_masked(prompt: &str) -> Result<Secret> {
             }
             match code {
                 KeyCode::Enter => {
-                    drop(_guard);
+                    drop(guard);
                     writeln!(stderr)?;
-                    return Ok(Secret::new(buf.to_string()));
+                    // Moved, not copied.
+                    return Ok(Secret::new(std::mem::take(&mut *buf)));
                 }
                 KeyCode::Backspace => {
                     buf.pop();
                 }
                 KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
-                    drop(_guard);
+                    drop(guard);
                     writeln!(stderr)?;
                     bail!("cancelled");
                 }
                 KeyCode::Char('d')
                     if modifiers.contains(KeyModifiers::CONTROL) && buf.is_empty() =>
                 {
-                    drop(_guard);
+                    drop(guard);
                     writeln!(stderr)?;
                     bail!("cancelled");
                 }

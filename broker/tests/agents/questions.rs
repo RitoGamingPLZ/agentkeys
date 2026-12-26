@@ -73,12 +73,14 @@ async fn a_change_or_a_pause_ends_a_window() {
     assert!(again.await.unwrap()["error"].is_object());
 }
 
+/// A name, and a change to make while a question is open.
+type Change<'a> = (&'a str, &'a dyn Fn());
+
 #[tokio::test]
 async fn a_change_denies_the_questions_it_concerns_and_the_calls_behind_them() {
     let w = world().await;
     let token = asker(&w);
     let agent = Agent::connect(&w, &token).await;
-    type Change<'a> = (&'a str, &'a dyn Fn());
     let changes: [Change; 4] = [
         ("grant", &|| {
             let none = grants(&[("github", Level::Ask, Level::Off)]);

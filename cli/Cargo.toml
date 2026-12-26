@@ -30,3 +30,21 @@ toml = "0.8"
 assert_cmd = "2"
 predicates = "3"
 tempfile = "3"
+
+[lints.rust]
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+derive_partial_eq_without_eq = "warn"
+or_fun_call = "warn"
+redundant_clone = "warn"
+use_self = "warn"

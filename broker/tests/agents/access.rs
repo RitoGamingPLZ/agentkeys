@@ -2,8 +2,8 @@ use crate::common::*;
 
 #[tokio::test]
 async fn roles_get_only_what_they_were_granted() {
+    use Level::{Allow, Ask, Off};
     let w = world().await;
-    use Level::*;
     let reviewer = w
         .broker
         .add_role("shop", "reviewer", grants(&[("github", Allow, Off)]))
@@ -190,7 +190,7 @@ async fn changes_hold_for_open_sessions_at_once() {
         .set_grants("shop/builder", BTreeMap::new())
         .unwrap();
     assert!(agent.http("github", "GET").await["error"].is_object());
-    assert!(agent.presets().await.is_empty());
+    assert_eq!(agent.presets().await.len(), 0);
 
     let ping = json!({ "jsonrpc": "2.0", "id": 7, "method": "ping" });
     let new = w.broker.new_role_token("shop/builder").unwrap();

@@ -4,6 +4,7 @@ import { CheckBox } from "std-widgets.slint";
 import { Look, Mark, Button, Link, Words, Small } from "theme.slint";
 import { Card, Labelled, Field, Page } from "widgets.slint";
 import { Ui } from "state.slint";
+import { Screen } from "types.slint";
 
 component Title inherits Words {
     font-size: 20px;
@@ -22,11 +23,12 @@ component Waiting inherits Rectangle {
     border-radius: 4px;
     VerticalLayout {
         padding: 6px;
-        Centered { text: Ui.waiting; accessible-role: text; }
+        Centered { text: Ui.waiting; accessible-role: text; accessible-live-region: polite; }
     }
 }
 
 component Error inherits Words {
+    accessible-live-region: assertive;
     color: Look.bad;
 }
 
@@ -99,7 +101,7 @@ component UnlockForm inherits VerticalLayout {
     }
     HorizontalLayout {
         alignment: center;
-        Link { text: "Forgot password?"; clicked => { Ui.screen = "reset1"; } }
+        Link { text: "Forgot password?"; clicked => { Ui.screen = Screen.reset1; } }
     }
 }
 
@@ -110,9 +112,9 @@ component ResetFirst inherits VerticalLayout {
     Centered { text: "Names, addresses and roles stay. You must enter each key again, and connect your agents again: their old tokens stop working."; }
     HorizontalLayout {
         padding-top: 10px;
-        back := Button { text: "Back"; clicked => { Ui.screen = "locked"; } }
+        back := Button { text: "Back"; clicked => { Ui.screen = Screen.locked; } }
         Rectangle { }
-        Button { text: "Continue"; clicked => { Ui.screen = "reset2"; } }
+        Button { text: "Continue"; clicked => { Ui.screen = Screen.reset2; } }
     }
     init => { back.grab(); }
 }
@@ -124,7 +126,7 @@ component ResetSecond inherits VerticalLayout {
     if Ui.lock-error != "": Error { text: Ui.lock-error; }
     HorizontalLayout {
         padding-top: 10px;
-        back := Button { text: "Cancel"; clicked => { Ui.screen = "locked"; } }
+        back := Button { text: "Cancel"; clicked => { Ui.screen = Screen.locked; } }
         Rectangle { }
         Button {
             text: "Delete and reset";
@@ -150,23 +152,23 @@ export component LockScreen inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 drop-shadow-blur: 24px;
                 drop-shadow-offset-y: 6px;
-                drop-shadow-color: #0003;
+                drop-shadow-color: Look.shadow;
                 VerticalLayout {
                     padding: 32px;
                     spacing: 12px;
                     HorizontalLayout { alignment: center; Mark { size: 56px; } }
                     Title {
-                        text: Ui.screen == "new" ? "Create your password"
-                            : Ui.screen == "locked" ? "agentkeys is locked"
-                            : Ui.screen == "reset1" ? "Reset agentkeys"
-                            : Ui.screen == "reset2" ? "Delete all stored values?"
+                        text: Ui.screen == Screen.new ? "Create your password"
+                            : Ui.screen == Screen.locked ? "agentkeys is locked"
+                            : Ui.screen == Screen.reset1 ? "Reset agentkeys"
+                            : Ui.screen == Screen.reset2 ? "Delete all stored values?"
                             : "agentkeys cannot start";
                     }
-                    if Ui.screen == "new": CreateForm { }
-                    if Ui.screen == "locked": UnlockForm { }
-                    if Ui.screen == "reset1": ResetFirst { }
-                    if Ui.screen == "reset2": ResetSecond { }
-                    if Ui.screen == "problem": VerticalLayout {
+                    if Ui.screen == Screen.new: CreateForm { }
+                    if Ui.screen == Screen.locked: UnlockForm { }
+                    if Ui.screen == Screen.reset1: ResetFirst { }
+                    if Ui.screen == Screen.reset2: ResetSecond { }
+                    if Ui.screen == Screen.problem: VerticalLayout {
                         spacing: 12px;
                         Centered { text: Ui.problem; }
                         Button { text: "Try again"; primary: true; horizontal-stretch: 1; clicked => { Ui.retry(); } }

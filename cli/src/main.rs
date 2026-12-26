@@ -12,15 +12,17 @@ use agentkeys_broker::{
     Broker, Level, SecretEntry, SendAs, UNLOCK_MINUTES, VaultState, default_data_dir, server,
 };
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use connect::ClientKind;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs::{File, TryLockError};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
@@ -116,63 +118,70 @@ enum VaultCmd {
 }
 
 #[derive(Subcommand)]
-#[allow(clippy::large_enum_variant)] // parsed once
 enum SecretCmd {
     /// List configured secret names and metadata (never values).
     List,
     /// Add a secret, or update an existing one with --update.
-    Add {
-        /// Secret name (lowercase, digits, - or _).
-        name: String,
-        /// Exact HTTPS API base URL the secret may be sent to.
-        #[arg(long)]
-        url: String,
-        /// Project scope (omit for global).
-        #[arg(long)]
-        project: Option<String>,
-        /// Short description shown to agents.
-        #[arg(long, default_value = "")]
-        description: String,
-        /// How the API expects the secret.
-        #[arg(long, value_enum, default_value_t = SendKind::Bearer)]
-        send: SendKind,
-        /// Header name when --send header.
-        #[arg(long)]
-        header_name: Option<String>,
-        /// Optional prefix before the secret when --send header.
-        #[arg(long)]
-        header_prefix: Option<String>,
-        /// Username when --send basic.
-        #[arg(long)]
-        basic_user: Option<String>,
-        /// Query parameter name when --send query.
-        #[arg(long)]
-        query_name: Option<String>,
-        /// Allowed whole-path regex pattern (repeatable; empty allows all paths).
-        #[arg(long = "path")]
-        paths: Vec<String>,
-        /// Always ask in the app/terminal for every call, ignoring allow grants.
-        #[arg(long)]
-        always_ask: bool,
-        /// Fixed header sent with every request, as 'Name: value' (repeatable).
-        /// Not secret: kept and shown in clear.
-        #[arg(long = "header", value_name = "NAME: VALUE")]
-        headers: Vec<String>,
-        /// Send bodies as form data, not JSON.
-        #[arg(long)]
-        form: bool,
-        /// With --update: remove the fixed headers.
-        #[arg(long, conflicts_with = "headers")]
-        no_headers: bool,
-        /// With --update: send bodies as JSON again.
-        #[arg(long, conflicts_with = "form")]
-        no_form: bool,
-        /// Update an existing secret instead of adding a new one.
-        #[arg(long)]
-        update: bool,
-    },
+    Add(Box<SecretAddArgs>),
     /// Delete a secret and remove it from all roles.
     Remove { name: String },
+}
+
+// No doc comment: it would replace the subcommand's help text.
+#[derive(Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is its own command-line switch"
+)]
+struct SecretAddArgs {
+    /// Secret name (lowercase, digits, - or _).
+    name: String,
+    /// Exact HTTPS API base URL the secret may be sent to.
+    #[arg(long)]
+    url: String,
+    /// Project scope (omit for global).
+    #[arg(long)]
+    project: Option<String>,
+    /// Short description shown to agents.
+    #[arg(long, default_value = "")]
+    description: String,
+    /// How the API expects the secret.
+    #[arg(long, value_enum, default_value_t = SendKind::Bearer)]
+    send: SendKind,
+    /// Header name when --send header.
+    #[arg(long)]
+    header_name: Option<String>,
+    /// Optional prefix before the secret when --send header.
+    #[arg(long)]
+    header_prefix: Option<String>,
+    /// Username when --send basic.
+    #[arg(long)]
+    basic_user: Option<String>,
+    /// Query parameter name when --send query.
+    #[arg(long)]
+    query_name: Option<String>,
+    /// Allowed whole-path regex pattern (repeatable; empty allows all paths).
+    #[arg(long = "path")]
+    paths: Vec<String>,
+    /// Always ask in the app/terminal for every call, ignoring allow grants.
+    #[arg(long)]
+    always_ask: bool,
+    /// Fixed header sent with every request, as 'Name: value' (repeatable).
+    /// Not secret: kept and shown in clear.
+    #[arg(long = "header", value_name = "NAME: VALUE")]
+    headers: Vec<String>,
+    /// Send bodies as form data, not JSON.
+    #[arg(long)]
+    form: bool,
+    /// With --update: remove the fixed headers.
+    #[arg(long, conflicts_with = "headers")]
+    no_headers: bool,
+    /// With --update: send bodies as JSON again.
+    #[arg(long, conflicts_with = "form")]
+    no_form: bool,
+    /// Update an existing secret instead of adding a new one.
+    #[arg(long)]
+    update: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -193,9 +202,9 @@ enum LevelArg {
 impl From<LevelArg> for Level {
     fn from(v: LevelArg) -> Self {
         match v {
-            LevelArg::Off => Level::Off,
-            LevelArg::Ask => Level::Ask,
-            LevelArg::Allow => Level::Allow,
+            LevelArg::Off => Self::Off,
+            LevelArg::Ask => Self::Ask,
+            LevelArg::Allow => Self::Allow,
         }
     }
 }
@@ -253,7 +262,7 @@ enum RoleCmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let dir = resolve_dir(cli.dir)?;
-    let url = format!("http://127.0.0.1:{}/mcp", server::DEFAULT_PORT);
+    let url = server_url(server::DEFAULT_PORT);
 
     match cli.command {
         Commands::Status { json } => cmd_status(&dir, &url, json),
@@ -263,343 +272,361 @@ fn main() -> Result<()> {
             client,
             rotate,
             port,
-        } => {
-            parse_role_id(&role)?;
-            let url = format!("http://127.0.0.1:{port}/mcp");
-            if rotate {
-                let _lock = acquire_idle_lock(&dir)?;
-                let broker = open_broker(&dir)?;
-                unlock_if_locked(&broker)?;
-                let token = broker.new_role_token(&role)?;
-                print_connect(client, &url, &token, true);
-            } else {
-                print_connect(client, &url, "<ROLE_TOKEN>", false);
+        } => cmd_connect(&dir, &role, client, rotate, port),
+        Commands::Vault { action } => cmd_vault(&dir, &action),
+        Commands::Secret { action } => cmd_secret(&dir, action),
+        Commands::Role { action } => cmd_role(&dir, &url, action),
+        Commands::Audit { last, json } => cmd_audit(&dir, last, json),
+        Commands::Pause => cmd_set_paused(&dir, true),
+        Commands::Resume => cmd_set_paused(&dir, false),
+        Commands::Serve { port } => cmd_serve(&dir, port),
+    }
+}
+
+fn server_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/mcp")
+}
+
+fn cmd_connect(dir: &Path, role: &str, client: ClientKind, rotate: bool, port: u16) -> Result<()> {
+    parse_role_id(role)?;
+    let url = server_url(port);
+    if rotate {
+        let _lock = acquire_idle_lock(dir)?;
+        let broker = open_broker(dir)?;
+        unlock_if_locked(&broker)?;
+        let token = Zeroizing::new(broker.new_role_token(role)?);
+        print_connect(client, &url, &token, true);
+    } else {
+        print_connect(client, &url, "<ROLE_TOKEN>", false);
+    }
+    Ok(())
+}
+
+fn cmd_vault(dir: &Path, action: &VaultCmd) -> Result<()> {
+    let _lock = acquire_idle_lock(dir)?;
+    let broker = open_broker(dir)?;
+    match *action {
+        VaultCmd::Init => {
+            if broker.vault_state() != VaultState::New {
+                bail!("a vault password is already set");
             }
-            Ok(())
-        }
-        Commands::Vault { action } => {
-            let _lock = acquire_idle_lock(&dir)?;
-            let broker = open_broker(&dir)?;
-            match action {
-                VaultCmd::Init => {
-                    if broker.vault_state() != VaultState::New {
-                        bail!("a vault password is already set");
-                    }
-                    let first = prompt::read_password("New vault password (10+ characters): ")?;
-                    let second = prompt::read_password("Confirm password: ")?;
-                    if first.expose() != second.expose() {
-                        bail!("the two passwords are not the same");
-                    }
-                    broker.create_vault(&first)?;
-                    println!("Vault created.");
-                }
-                VaultCmd::ChangePassword => {
-                    unlock_if_locked(&broker)?;
-                    let current = prompt::read_password("Current password: ")?;
-                    let next = prompt::read_password("New password (10+ characters): ")?;
-                    let confirm_pw = prompt::read_password("Confirm new password: ")?;
-                    if next.expose() != confirm_pw.expose() {
-                        bail!("the two new passwords are not the same");
-                    }
-                    broker.change_password(&current, &next)?;
-                    println!("Password changed.");
-                }
-                VaultCmd::SetTimeout { minutes } => {
-                    unlock_if_locked(&broker)?;
-                    broker.set_unlock_minutes(minutes)?;
-                    println!("Unlock duration set to {minutes} minutes.");
-                }
-                VaultCmd::AcceptOutsideChange => {
-                    unlock_if_locked(&broker)?;
-                    if !prompt::confirm(
-                        "Accept outside changes to agentkeys.toml? Every role will get a new token",
-                    )? {
-                        bail!("cancelled");
-                    }
-                    let roles = broker.accept_outside_change()?;
-                    println!("Accepted. Reconnect these roles: {}", roles.join(", "));
-                }
-                VaultCmd::Reset { yes } => {
-                    if !yes
-                        && !prompt::confirm(
-                            "Delete EVERY stored secret value and reset the vault password?",
-                        )?
-                    {
-                        bail!("cancelled");
-                    }
-                    let roles = broker.reset_vault()?;
-                    println!("Vault reset. Run `agentkeys-cli vault init` to set a new password.");
-                    if !roles.is_empty() {
-                        println!("Roles needing new tokens: {}", roles.join(", "));
-                    }
-                }
+            let first = prompt::read_password("New vault password (10+ characters): ")?;
+            let second = prompt::read_password("Confirm password: ")?;
+            if first.expose() != second.expose() {
+                bail!("the two passwords are not the same");
             }
-            Ok(())
+            broker.create_vault(&first)?;
+            println!("Vault created.");
         }
-        Commands::Secret { action } => {
-            let mutating = !matches!(action, SecretCmd::List);
-            let _lock = if mutating {
-                Some(acquire_idle_lock(&dir)?)
-            } else {
-                None
-            };
-            let broker = open_broker(&dir)?;
+        VaultCmd::ChangePassword => {
             unlock_if_locked(&broker)?;
-            match action {
-                SecretCmd::List => {
-                    let book = broker.book();
-                    if book.secret.is_empty() {
-                        println!("No secrets configured.");
-                        return Ok(());
-                    }
-                    for s in book.secret {
-                        let scope = s.project.as_deref().unwrap_or("global");
-                        let has = match broker.has_value(&s) {
-                            Ok(true) => "stored",
-                            Ok(false) => "MISSING",
-                            Err(_) => "unknown",
-                        };
-                        let mut ask = String::from(if s.always_ask { " always-ask" } else { "" });
-                        if s.form {
-                            ask.push_str(" form");
-                        }
-                        for name in s.headers.keys() {
-                            ask.push_str(&format!(" header:{name}"));
-                        }
-                        println!("{}  [{}]  {}  ({}){ask}", s.name, scope, s.base_url, has);
-                    }
-                }
-                SecretCmd::Add {
-                    name,
-                    url,
-                    project,
-                    description,
-                    send,
-                    header_name,
-                    header_prefix,
-                    basic_user,
-                    query_name,
-                    paths,
-                    always_ask,
-                    headers,
-                    form,
-                    no_headers,
-                    no_form,
-                    update,
-                } => {
-                    let send =
-                        build_send(send, header_name, header_prefix, basic_user, query_name)?;
-                    let old = update
-                        .then(|| broker.book().secret(&name).cloned())
-                        .flatten();
-                    let (headers, form) =
-                        sent_settings(old.as_ref(), &headers, form, no_headers, no_form)?;
-                    let entry = SecretEntry {
-                        name: name.clone(),
-                        description,
-                        project,
-                        base_url: url,
-                        paths,
-                        always_ask,
-                        send,
-                        headers,
-                        form,
-                    };
-                    let value = if update {
-                        if prompt::confirm("Replace the stored secret value too?")? {
-                            Some(prompt::read_secret_value("New secret value: ")?)
-                        } else {
-                            None
-                        }
-                    } else {
-                        Some(prompt::read_secret_value("Secret value: ")?)
-                    };
-                    broker.save_secret(entry, value, !update)?;
-                    println!("Saved secret '{name}'.");
-                }
-                SecretCmd::Remove { name } => {
-                    broker.delete_secret(&name)?;
-                    println!("Deleted secret '{name}'.");
-                }
+            let current = prompt::read_password("Current password: ")?;
+            let next = prompt::read_password("New password (10+ characters): ")?;
+            let confirm_pw = prompt::read_password("Confirm new password: ")?;
+            if next.expose() != confirm_pw.expose() {
+                bail!("the two new passwords are not the same");
             }
-            Ok(())
+            broker.change_password(&current, &next)?;
+            println!("Password changed.");
         }
-        Commands::Role { action } => {
-            let mutating = !matches!(action, RoleCmd::List);
-            let _lock = if mutating {
-                Some(acquire_idle_lock(&dir)?)
-            } else {
-                None
-            };
-            let broker = open_broker(&dir)?;
+        VaultCmd::SetTimeout { minutes } => {
             unlock_if_locked(&broker)?;
-            match action {
-                RoleCmd::List => {
-                    let book = broker.book();
-                    if book.role.is_empty() {
-                        println!("No roles configured.");
-                        return Ok(());
-                    }
-                    for r in book.role {
-                        let term = if r.terminal { "on" } else { "off" };
-                        let grants = if r.grants.is_empty() {
-                            "none".to_string()
-                        } else {
-                            r.grants
-                                .iter()
-                                .map(|(k, g)| {
-                                    format!(
-                                        "{k}(r:{},w:{})",
-                                        level_name(g.read),
-                                        level_name(g.write)
-                                    )
-                                })
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        };
-                        let also = if r.also.is_empty() {
-                            String::new()
-                        } else {
-                            format!("  also: {}", r.also.join(", "))
-                        };
-                        println!("{}  terminal={term}  grants: {grants}{also}", r.id());
-                    }
-                }
-                RoleCmd::Add {
-                    role,
-                    no_terminal,
-                    client,
-                } => {
-                    let (project, name) = parse_role_id(&role)?;
-                    let token = broker.add_role(project, name, BTreeMap::new())?;
-                    if no_terminal {
-                        broker.set_role_terminal(&role, false)?;
-                    }
-                    println!("Created role '{role}'.");
-                    print_connect(client, &url, &token, true);
-                }
-                RoleCmd::Grant {
-                    role,
-                    secret,
-                    read,
-                    write,
-                } => {
-                    parse_role_id(&role)?;
-                    if read.is_none() && write.is_none() {
-                        bail!("specify --read and/or --write");
-                    }
-                    let book = broker.book();
-                    let current = book
-                        .role(&role)
-                        .with_context(|| format!("role '{role}' not found"))?;
-                    let mut grants = current.grants.clone();
-                    let mut g = grants.get(&secret).copied().unwrap_or_default();
-                    if let Some(r) = read {
-                        g.read = r.into();
-                    }
-                    if let Some(w) = write {
-                        g.write = w.into();
-                    }
-                    if g.read == Level::Off && g.write == Level::Off {
-                        grants.remove(&secret);
-                    } else {
-                        grants.insert(secret.clone(), g);
-                    }
-                    broker.set_grants(&role, grants)?;
-                    println!(
-                        "Updated '{role}' on '{secret}': read={}, write={}.",
-                        level_name(g.read),
-                        level_name(g.write)
-                    );
-                }
-                RoleCmd::Terminal { role, state } => {
-                    parse_role_id(&role)?;
-                    let on = match state.to_ascii_lowercase().as_str() {
-                        "on" | "true" | "yes" => true,
-                        "off" | "false" | "no" => false,
-                        _ => bail!("expected 'on' or 'off'"),
-                    };
-                    broker.set_role_terminal(&role, on)?;
-                    println!(
-                        "Terminal answers for '{role}': {}.",
-                        if on { "on" } else { "off" }
-                    );
-                }
-                RoleCmd::Token { role, client } => {
-                    parse_role_id(&role)?;
-                    let token = broker.new_role_token(&role)?;
-                    println!("Rotated token for '{role}'. The old token no longer works.");
-                    print_connect(client, &url, &token, true);
-                }
-                RoleCmd::Remove { role } => {
-                    parse_role_id(&role)?;
-                    broker.delete_role(&role)?;
-                    println!("Deleted role '{role}'.");
-                }
-            }
-            Ok(())
+            broker.set_unlock_minutes(minutes)?;
+            println!("Unlock duration set to {minutes} minutes.");
         }
-        Commands::Audit { last, json } => {
-            let broker = open_broker(&dir)?;
+        VaultCmd::AcceptOutsideChange => {
             unlock_if_locked(&broker)?;
-            let events = broker.recent_activity(last)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&events)?);
-                return Ok(());
+            if !prompt::confirm(
+                "Accept outside changes to agentkeys.toml? Every role will get a new token",
+            )? {
+                bail!("cancelled");
             }
-            if events.is_empty() {
-                println!("No activity yet.");
-                return Ok(());
+            let roles = broker.accept_outside_change()?;
+            println!("Accepted. Reconnect these roles: {}", roles.join(", "));
+        }
+        VaultCmd::Reset { yes } => {
+            if !yes
+                && !prompt::confirm(
+                    "Delete EVERY stored secret value and reset the vault password?",
+                )?
+            {
+                bail!("cancelled");
             }
-            for a in events {
-                let decision = a
-                    .event
-                    .decision
-                    .map(|d| format!("{d:?}").to_lowercase())
-                    .unwrap_or_else(|| "-".into());
-                let where_ = a
-                    .answered_in
-                    .map(|s| format!(" ({s:?})").to_lowercase())
-                    .unwrap_or_default();
-                println!(
-                    "{}  {}  {}  {}  {}{}",
-                    a.event.created_at.to_rfc3339(),
-                    a.event.session.as_deref().unwrap_or("-"),
-                    a.event.preset,
-                    a.event.summary,
-                    decision,
-                    where_
-                );
+            let roles = broker.reset_vault()?;
+            println!("Vault reset. Run `agentkeys-cli vault init` to set a new password.");
+            if !roles.is_empty() {
+                println!("Roles needing new tokens: {}", roles.join(", "));
             }
-            Ok(())
-        }
-        Commands::Pause => {
-            let _lock = acquire_idle_lock(&dir)?;
-            let broker = open_broker(&dir)?;
-            unlock_if_locked(&broker)?;
-            broker.set_paused(true)?;
-            println!("All agents paused.");
-            Ok(())
-        }
-        Commands::Resume => {
-            let _lock = acquire_idle_lock(&dir)?;
-            let broker = open_broker(&dir)?;
-            unlock_if_locked(&broker)?;
-            broker.set_paused(false)?;
-            println!("Agents resumed.");
-            Ok(())
-        }
-        Commands::Serve { port } => {
-            let _lock = acquire_idle_lock(&dir)?;
-            let broker = open_broker(&dir)?;
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .max_blocking_threads(4)
-                .enable_all()
-                .build()?;
-            runtime.block_on(serve::run(broker, port))
         }
     }
+    Ok(())
+}
+
+fn cmd_secret(dir: &Path, action: SecretCmd) -> Result<()> {
+    let mutating = !matches!(action, SecretCmd::List);
+    let _lock = mutating.then(|| acquire_idle_lock(dir)).transpose()?;
+    let broker = open_broker(dir)?;
+    unlock_if_locked(&broker)?;
+    match action {
+        SecretCmd::List => secret_list(&broker),
+        SecretCmd::Add(args) => secret_add(&broker, *args)?,
+        SecretCmd::Remove { name } => {
+            broker.delete_secret(&name)?;
+            println!("Deleted secret '{name}'.");
+        }
+    }
+    Ok(())
+}
+
+fn secret_list(broker: &Broker) {
+    let book = broker.book();
+    if book.secret.is_empty() {
+        println!("No secrets configured.");
+        return;
+    }
+    for s in book.secret {
+        let scope = s.project.as_deref().unwrap_or("global");
+        let has = match broker.has_value(&s) {
+            Ok(true) => "stored",
+            Ok(false) => "MISSING",
+            Err(_) => "unknown",
+        };
+        let mut ask = String::from(if s.always_ask { " always-ask" } else { "" });
+        if s.form {
+            ask.push_str(" form");
+        }
+        for name in s.headers.keys() {
+            let _ = write!(ask, " header:{name}");
+        }
+        println!("{}  [{}]  {}  ({}){ask}", s.name, scope, s.base_url, has);
+    }
+}
+
+fn secret_add(broker: &Broker, args: SecretAddArgs) -> Result<()> {
+    let SecretAddArgs {
+        name,
+        url,
+        project,
+        description,
+        send,
+        header_name,
+        header_prefix,
+        basic_user,
+        query_name,
+        paths,
+        always_ask,
+        headers,
+        form,
+        no_headers,
+        no_form,
+        update,
+    } = args;
+    let send = build_send(send, header_name, header_prefix, basic_user, query_name)?;
+    let old = update
+        .then(|| broker.book().secret(&name).cloned())
+        .flatten();
+    let (headers, form) = sent_settings(old.as_ref(), &headers, form, no_headers, no_form)?;
+    let entry = SecretEntry {
+        name: name.clone(),
+        description,
+        project,
+        base_url: url,
+        paths,
+        always_ask,
+        send,
+        headers,
+        form,
+    };
+    let value = if update {
+        if prompt::confirm("Replace the stored secret value too?")? {
+            Some(prompt::read_secret_value("New secret value: ")?)
+        } else {
+            None
+        }
+    } else {
+        Some(prompt::read_secret_value("Secret value: ")?)
+    };
+    broker.save_secret(entry, value, !update)?;
+    println!("Saved secret '{name}'.");
+    Ok(())
+}
+
+fn cmd_role(dir: &Path, url: &str, action: RoleCmd) -> Result<()> {
+    let mutating = !matches!(action, RoleCmd::List);
+    let _lock = mutating.then(|| acquire_idle_lock(dir)).transpose()?;
+    let broker = open_broker(dir)?;
+    unlock_if_locked(&broker)?;
+    match action {
+        RoleCmd::List => role_list(&broker),
+        RoleCmd::Add {
+            role,
+            no_terminal,
+            client,
+        } => {
+            let (project, name) = parse_role_id(&role)?;
+            let token = Zeroizing::new(broker.add_role(project, name, BTreeMap::new())?);
+            if no_terminal {
+                broker.set_role_terminal(&role, false)?;
+            }
+            println!("Created role '{role}'.");
+            print_connect(client, url, &token, true);
+        }
+        RoleCmd::Grant {
+            role,
+            secret,
+            read,
+            write,
+        } => role_grant(&broker, &role, &secret, read, write)?,
+        RoleCmd::Terminal { role, state } => {
+            parse_role_id(&role)?;
+            let on = match state.to_ascii_lowercase().as_str() {
+                "on" | "true" | "yes" => true,
+                "off" | "false" | "no" => false,
+                _ => bail!("expected 'on' or 'off'"),
+            };
+            broker.set_role_terminal(&role, on)?;
+            println!(
+                "Terminal answers for '{role}': {}.",
+                if on { "on" } else { "off" }
+            );
+        }
+        RoleCmd::Token { role, client } => {
+            parse_role_id(&role)?;
+            let token = Zeroizing::new(broker.new_role_token(&role)?);
+            println!("Rotated token for '{role}'. The old token no longer works.");
+            print_connect(client, url, &token, true);
+        }
+        RoleCmd::Remove { role } => {
+            parse_role_id(&role)?;
+            broker.delete_role(&role)?;
+            println!("Deleted role '{role}'.");
+        }
+    }
+    Ok(())
+}
+
+fn role_list(broker: &Broker) {
+    let book = broker.book();
+    if book.role.is_empty() {
+        println!("No roles configured.");
+        return;
+    }
+    for r in book.role {
+        let term = if r.terminal { "on" } else { "off" };
+        let grants = if r.grants.is_empty() {
+            "none".to_string()
+        } else {
+            r.grants
+                .iter()
+                .map(|(k, g)| format!("{k}(r:{},w:{})", level_name(g.read), level_name(g.write)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let also = if r.also.is_empty() {
+            String::new()
+        } else {
+            format!("  also: {}", r.also.join(", "))
+        };
+        println!("{}  terminal={term}  grants: {grants}{also}", r.id());
+    }
+}
+
+fn role_grant(
+    broker: &Broker,
+    role: &str,
+    secret: &str,
+    read: Option<LevelArg>,
+    write: Option<LevelArg>,
+) -> Result<()> {
+    parse_role_id(role)?;
+    if read.is_none() && write.is_none() {
+        bail!("specify --read and/or --write");
+    }
+    let book = broker.book();
+    let current = book
+        .role(role)
+        .with_context(|| format!("role '{role}' not found"))?;
+    let mut grants = current.grants.clone();
+    let mut g = grants.get(secret).copied().unwrap_or_default();
+    if let Some(r) = read {
+        g.read = r.into();
+    }
+    if let Some(w) = write {
+        g.write = w.into();
+    }
+    if g.read == Level::Off && g.write == Level::Off {
+        grants.remove(secret);
+    } else {
+        grants.insert(secret.to_string(), g);
+    }
+    broker.set_grants(role, grants)?;
+    println!(
+        "Updated '{role}' on '{secret}': read={}, write={}.",
+        level_name(g.read),
+        level_name(g.write)
+    );
+    Ok(())
+}
+
+fn cmd_audit(dir: &Path, last: usize, as_json: bool) -> Result<()> {
+    let broker = open_broker(dir)?;
+    unlock_if_locked(&broker)?;
+    let events = broker.recent_activity(last)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&events)?);
+        return Ok(());
+    }
+    if events.is_empty() {
+        println!("No activity yet.");
+        return Ok(());
+    }
+    for a in events {
+        let decision = a
+            .event
+            .decision
+            .map_or_else(|| "-".into(), |d| format!("{d:?}").to_lowercase());
+        let where_ = a
+            .answered_in
+            .map(|s| format!(" ({s:?})").to_lowercase())
+            .unwrap_or_default();
+        println!(
+            "{}  {}  {}  {}  {}{}",
+            a.event.created_at.to_rfc3339(),
+            a.event.session.as_deref().unwrap_or("-"),
+            a.event.preset,
+            a.event.summary,
+            decision,
+            where_
+        );
+    }
+    Ok(())
+}
+
+fn cmd_set_paused(dir: &Path, paused: bool) -> Result<()> {
+    let _lock = acquire_idle_lock(dir)?;
+    let broker = open_broker(dir)?;
+    unlock_if_locked(&broker)?;
+    broker.set_paused(paused)?;
+    println!(
+        "{}",
+        if paused {
+            "All agents paused."
+        } else {
+            "Agents resumed."
+        }
+    );
+    Ok(())
+}
+
+fn cmd_serve(dir: &Path, port: u16) -> Result<()> {
+    let _lock = acquire_idle_lock(dir)?;
+    let broker = open_broker(dir)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .enable_all()
+        .build()?;
+    runtime.block_on(serve::run(broker, port))
 }
 
 fn resolve_dir(override_dir: Option<PathBuf>) -> Result<PathBuf> {
@@ -664,12 +691,11 @@ fn cmd_status(dir: &Path, url: &str, as_json: bool) -> Result<()> {
     let opened = open_broker(dir).ok();
     let vault = opened
         .as_ref()
-        .map(|b| match b.vault_state() {
+        .map_or("unavailable", |b| match b.vault_state() {
             VaultState::New => "new",
             VaultState::Locked => "locked",
             VaultState::Unlocked => "unlocked",
-        })
-        .unwrap_or("unavailable");
+        });
     let paused = opened.as_ref().is_some_and(|b| b.paused());
     let changed_outside = opened.as_ref().is_some_and(|b| b.changed_outside());
     let port_warning = opened.as_ref().is_some_and(|b| b.port_warning());
@@ -762,7 +788,7 @@ fn cmd_doctor(dir: &Path) -> Result<()> {
         "info: allowed unlock durations (minutes): {}",
         UNLOCK_MINUTES
             .iter()
-            .map(|m| m.to_string())
+            .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -858,8 +884,9 @@ fn print_connect(client: ClientKind, url: &str, token: &str, one_time: bool) {
         println!("\nCopy this now. The role token is shown only once.");
     }
     println!("\n[{}]\n{}", snippet.label, snippet.hint);
-    println!("\n{}\n", snippet.code);
+    println!("\n{}\n", *snippet.code);
     if let Some((file, line)) = &snippet.env {
+        let line = line.as_str();
         println!("Put the token in {file} and keep that file out of git:\n\n{line}\n");
     }
     if snippet.gitignore_warning {

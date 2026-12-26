@@ -6,7 +6,7 @@ use agentkeys_broker::{
     Activity, Answer, Broker, Grant, Pending, PendingKind, SecretEntry, SessionInfo, VaultState,
     server,
 };
-use agentkeys_channel::{Command, Program, Window};
+use agentkeys_channel::{Command, Hidden, Program, Window};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use chrono::{DateTime, Utc};
 use mcp_warden_core::error::WardenError;
@@ -39,6 +39,10 @@ struct RoleView {
 }
 
 #[derive(Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "what the screens show, not states"
+)]
 struct Overview {
     /// `false`: the data or the credential store could not be opened.
     ready: bool,
@@ -62,7 +66,7 @@ struct Overview {
 }
 
 /// Do what `from` asked. The channel already checked that it may ask that.
-pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
+pub(crate) fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
     let broker = || core.broker();
     match command {
         Command::Overview {} => out(overview(core)),
@@ -83,22 +87,7 @@ pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
             is_new,
             question,
             grant,
-        } => {
-            let entry: SecretEntry = read(entry)?;
-            let value = value
-                .filter(|v| !v.is_empty())
-                .map(|v| Secret::new(v.to_string()));
-            match (question, grant) {
-                (None, None) => broker()?.save_secret(entry, value, is_new),
-                (Some(question), Some(grant)) if is_new => {
-                    let value = value.ok_or("enter the secret's value")?;
-                    broker()?.add_requested_secret(question, entry, value, read(grant)?)
-                }
-                _ => return Err("wrong arguments".into()),
-            }
-            .map_err(say)?;
-            out(())
-        }
+        } => save_secret(&broker()?, entry, value, is_new, question, grant),
         Command::DeleteSecret { name } => out(broker()?.delete_secret(&name).map_err(say)?),
         Command::AddRole {
             project,
@@ -147,21 +136,24 @@ pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
             out(())
         }
         // Set the first password. The vault is then open.
-        Command::CreateVault { password } => {
-            let password = Secret::new(password.to_string());
+        Command::CreateVault { mut password } => {
+            let password = Secret::new(std::mem::take(&mut *password));
             out(broker()?.create_vault(&password).map_err(say)?)
         }
-        Command::Unlock { password } => {
-            let password = Secret::new(password.to_string());
+        Command::Unlock { mut password } => {
+            let password = Secret::new(std::mem::take(&mut *password));
             out(broker()?.unlock(&password).map_err(say)?)
         }
         Command::Lock {} => {
             broker()?.lock();
             out(())
         }
-        Command::ChangePassword { current, new } => {
-            let current = Secret::new(current.to_string());
-            let new = Secret::new(new.to_string());
+        Command::ChangePassword {
+            mut current,
+            mut new,
+        } => {
+            let current = Secret::new(std::mem::take(&mut *current));
+            let new = Secret::new(std::mem::take(&mut *new));
             out(broker()?.change_password(&current, &new).map_err(say)?)
         }
         Command::SetUnlockMinutes { minutes } => {
@@ -204,7 +196,7 @@ fn overview(core: &Arc<Core>) -> Overview {
         .map(|b| b.book())
         .unwrap_or_default();
     let pending = questions(broker.as_ref(), vault);
-    let mut problem = core.problem.lock().unwrap().clone();
+    let mut problem = core.problem.lock().expect("problem lock poisoned").clone();
     let secrets = book
         .secret
         .into_iter()
@@ -258,6 +250,32 @@ fn overview(core: &Arc<Core>) -> Overview {
     }
 }
 
+/// A new or changed secret; with `question` and `grant`, the one an access
+/// request asked for.
+fn save_secret(
+    broker: &Arc<Broker>,
+    entry: Value,
+    value: Option<Hidden>,
+    is_new: bool,
+    question: Option<u64>,
+    grant: Option<Value>,
+) -> Done<Value> {
+    let entry: SecretEntry = read(entry)?;
+    let value = value
+        .filter(|v| !v.is_empty())
+        .map(|mut v| Secret::new(std::mem::take(&mut *v)));
+    match (question, grant) {
+        (None, None) => broker.save_secret(entry, value, is_new),
+        (Some(question), Some(grant)) if is_new => {
+            let value = value.ok_or("enter the secret's value")?;
+            broker.add_requested_secret(question, entry, value, read(grant)?)
+        }
+        _ => return Err("wrong arguments".into()),
+    }
+    .map_err(say)?;
+    out(())
+}
+
 /// The open questions, without those about calls and roles while locked.
 fn questions(broker: Option<&Arc<Broker>>, vault: VaultState) -> Vec<Pending> {
     let mut pending = broker.map(|b| b.approvals.list()).unwrap_or_default();
@@ -274,13 +292,12 @@ fn launcher() -> Done<AutoLaunch> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     let exe = exe.canonicalize().map_err(|e| e.to_string())?;
-    #[allow(unused_mut)]
-    let mut path = exe.display().to_string();
+    let path = exe.display().to_string();
     // An AppImage is started through its file, not from where it is mounted.
     #[cfg(target_os = "linux")]
-    if let Some(image) = std::env::var_os("APPIMAGE").and_then(|p| p.into_string().ok()) {
-        path = image;
-    }
+    let path = std::env::var_os("APPIMAGE")
+        .and_then(|p| p.into_string().ok())
+        .unwrap_or(path);
     let mut builder = AutoLaunchBuilder::new();
     builder
         .set_app_name("agentkeys")
@@ -293,11 +310,11 @@ fn launcher() -> Done<AutoLaunch> {
 
 /// Asked of the system once, then remembered: only this app changes it.
 fn autostart_is_on(core: &Core) -> bool {
-    let mut known = core.autostart.lock().unwrap();
+    let mut known = core.autostart.lock().expect("autostart lock poisoned");
     *known.get_or_insert_with(|| launcher().is_ok_and(|a| a.is_enabled().unwrap_or(false)))
 }
 
-pub fn autostart(core: &Core, on: bool) -> Done {
+pub(crate) fn autostart(core: &Core, on: bool) -> Done {
     // Turning it off when it was never on is an error on some systems.
     if autostart_is_on(core) == on {
         return Ok(());
@@ -305,7 +322,7 @@ pub fn autostart(core: &Core, on: bool) -> Done {
     let auto = launcher()?;
     let done = if on { auto.enable() } else { auto.disable() };
     // After a failure, ask the system again.
-    *core.autostart.lock().unwrap() = done.is_ok().then_some(on);
+    *core.autostart.lock().expect("autostart lock poisoned") = done.is_ok().then_some(on);
     done.map_err(|e| e.to_string())
 }
 

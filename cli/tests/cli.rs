@@ -3,7 +3,7 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 fn cli() -> Command {
-    Command::cargo_bin("agentkeys-cli").unwrap()
+    Command::cargo_bin("agentkeys-cli").expect("the binary is built")
 }
 
 #[test]

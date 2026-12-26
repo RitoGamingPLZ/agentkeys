@@ -44,7 +44,10 @@ impl FileLog {
     }
 
     fn write(&self, line: &str) {
-        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let _writing = self
+            .writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if std::fs::metadata(&self.path).is_ok_and(|m| m.len() >= MAX_BYTES) {
             let _ = std::fs::rename(&self.path, &self.old);
         }

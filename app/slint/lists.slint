@@ -1,10 +1,10 @@
 // The three lists. They draw only the rows on screen.
 
 import { ListView } from "std-widgets.slint";
-import { Look, Focus, Link, Words, Small, Press } from "theme.slint";
+import { Look, Focus, Link, Small } from "theme.slint";
 import { Card } from "widgets.slint";
 import { Ui } from "state.slint";
-import { SecretRow, RoleRow, EventRow } from "types.slint";
+import { PanelKind, OpenKind } from "types.slint";
 
 component Cell inherits Text {
     color: Look.ink;
@@ -33,7 +33,6 @@ component Tag inherits Rectangle {
     }
 }
 
-
 export component SecretList inherits Card {
     in property <length> wide: self.width - 24px;
     VerticalLayout {
@@ -54,9 +53,9 @@ export component SecretList inherits Card {
                 height: row.no-value || row.always-ask || row.description != "" ? 54px : 37px;
                 background: touch.has-hover ? Look.hover : Focus.has == "secret:" + row.name ? Look.selected : transparent;
                 touch := TouchArea {
-                    enabled: Ui.panel == "";
+                    enabled: Ui.panel == PanelKind.none;
                     mouse-cursor: pointer;
-                    clicked => { Ui.open("secret", row.name); }
+                    clicked => { Ui.open(OpenKind.secret, row.name); }
                 }
                 HorizontalLayout {
                     padding: 8px;
@@ -69,8 +68,8 @@ export component SecretList inherits Card {
                             text: row.name;
                             name: "secret:" + row.name;
                             bold: true;
-                            blocked: Ui.panel != "";
-                            clicked => { Ui.open("secret", row.name); }
+                            blocked: Ui.panel != PanelKind.none;
+                            clicked => { Ui.open(OpenKind.secret, row.name); }
                             other-key(k) => {
                                 if k != Key.UpArrow && k != Key.DownArrow { return false; }
                                 let next = i + (k == Key.UpArrow ? -1 : 1);
@@ -119,9 +118,9 @@ export component RoleList inherits Card {
                 height: 54px;
                 background: touch.has-hover ? Look.hover : Focus.has == "role:" + row.id ? Look.selected : transparent;
                 touch := TouchArea {
-                    enabled: Ui.panel == "";
+                    enabled: Ui.panel == PanelKind.none;
                     mouse-cursor: pointer;
-                    clicked => { Ui.open("role", row.id); }
+                    clicked => { Ui.open(OpenKind.role, row.id); }
                 }
                 VerticalLayout {
                     padding: 8px;
@@ -137,8 +136,8 @@ export component RoleList inherits Card {
                                 label: row.id;
                                 name: "role:" + row.id;
                                 bold: true;
-                                blocked: Ui.panel != "";
-                                clicked => { Ui.open("role", row.id); }
+                                blocked: Ui.panel != PanelKind.none;
+                                clicked => { Ui.open(OpenKind.role, row.id); }
                                 other-key(k) => {
                                     if k != Key.UpArrow && k != Key.DownArrow { return false; }
                                     let next = i + (k == Key.UpArrow ? -1 : 1);

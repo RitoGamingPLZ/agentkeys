@@ -26,10 +26,15 @@ fn native_store() -> keyring_core::Result<Arc<CredentialStore>> {
 /// Unlike mcp-warden's store this keeps no index entry: agentkeys knows
 /// its secrets' names from its own file, and one entry listing them all
 /// would outgrow what Windows Credential Manager holds.
+#[derive(Debug)]
 pub struct AppKeychain(());
 
 impl AppKeychain {
     /// Open the OS store; an error means it is missing or locked.
+    ///
+    /// # Errors
+    ///
+    /// The store is missing or locked.
     pub fn open() -> Result<Self> {
         keyring_core::set_default_store(native_store().map_err(store_error)?);
         Ok(Self(()))

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 const FILE: &str = "agentkeys.toml";
 const STAMP: &str = "stamp/agentkeys";
@@ -44,6 +45,9 @@ const RESET: &str = "vault/reset";
 /// was chosen.
 pub const UNLOCK_MINUTES: [u32; 4] = [60, 480, 1440, 7200];
 const DEFAULT_UNLOCK_MINUTES: u32 = 1440;
+
+/// What a lock of the broker says when a thread panicked while holding it.
+const POISONED: &str = "broker lock poisoned";
 
 pub struct Broker {
     dir: PathBuf,
@@ -93,12 +97,12 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn touch(&self) {
-        *self.used_at.lock().unwrap() = chrono::Utc::now();
+        *self.used_at.lock().expect(POISONED) = chrono::Utc::now();
     }
 
     /// Drop the extra roles `keep` says no to. `true`: some were.
     fn retain(&self, keep: impl Fn(&String) -> bool) -> bool {
-        let mut extra = self.extra.lock().unwrap();
+        let mut extra = self.extra.lock().expect(POISONED);
         let before = extra.len();
         extra.retain(keep);
         let taken = extra.len() != before;
@@ -131,14 +135,41 @@ pub struct SessionInfo {
     pub used_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// Never the book, the settings or the vault's keys.
+impl std::fmt::Debug for Broker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Not `Broker::vault_state`, which may lock, and nothing that waits.
+        let vault = self.vault.state_now();
+        let vault: &dyn std::fmt::Debug = match &vault {
+            Some(state) => state,
+            None => &"<locked>",
+        };
+        f.debug_struct("Broker")
+            .field("dir", &self.dir)
+            .field("paused", &self.paused())
+            .field("changed_outside", &self.changed_outside())
+            .field("vault_state", vault)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Broker {
     /// Open the data in `dir`. An unreadable file is an error, never an
     /// empty start that the next save would put in its place.
+    ///
+    /// # Errors
+    ///
+    /// The folder, the settings file or the credential store cannot be read,
+    /// or the file is not valid.
     pub fn open(dir: &Path, kc: Arc<dyn KeychainStore>) -> Result<Self> {
         Self::open_with(dir, kc, Kdf::default())
     }
 
     /// [`Broker::open`] with another password cost, for tests.
+    ///
+    /// # Errors
+    ///
+    /// As [`Broker::open`].
     pub fn open_with(dir: &Path, kc: Arc<dyn KeychainStore>, kdf: Kdf) -> Result<Self> {
         mcp_warden::fsutil::ensure_private_dir(dir).map_err(WardenError::Io)?;
         let scope = Scope::of(dir, None).map_err(WardenError::Io)?;
@@ -176,18 +207,25 @@ impl Broker {
         })
     }
 
+    #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
+    #[must_use]
     pub fn keychain(&self) -> Arc<dyn KeychainStore> {
         self.kc.clone()
     }
 
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
+    #[must_use]
     pub fn book(&self) -> Book {
-        self.book.read().unwrap().clone()
+        self.book.read().expect(POISONED).clone()
     }
 
+    #[must_use]
     pub fn changed_outside(&self) -> bool {
         self.changed_outside.load(Ordering::SeqCst)
     }
@@ -195,15 +233,24 @@ impl Broker {
     /// The person looked at what the changed file says and accepts it.
     /// Every role gets a token nobody has, as whoever changed the file may
     /// have put their own in; returns the roles to connect again.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, the settings are not valid, or they cannot be
+    /// saved.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     pub fn accept_outside_change(&self) -> Result<Vec<String>> {
-        let _changing = self.changing.lock().unwrap();
+        let _changing = self.changing.lock().expect(POISONED);
         self.require_unlocked()?;
         if !self.changed_outside() {
             return Ok(vec![]);
         }
         let mut book = self.book();
         for role in &mut book.role {
-            role.token_sha256 = sha256(new_token()?.as_bytes());
+            role.token_sha256 = unknown_token_hash()?;
         }
         let roles = book.role.iter().map(Role::id).collect();
         book.validate(&Present)?;
@@ -215,11 +262,17 @@ impl Broker {
         Ok(roles)
     }
 
+    #[must_use]
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
     }
 
     /// Stop every agent at once, and deny what is waiting.
+    ///
+    /// # Errors
+    ///
+    /// The marker file cannot be written or removed, or agentkeys is locked
+    /// when resuming.
     pub fn set_paused(&self, paused: bool) -> Result<()> {
         let marker = self.dir.join(PAUSED);
         if paused {
@@ -247,23 +300,30 @@ impl Broker {
     }
 
     /// Whether agents get anything at all right now.
+    #[must_use]
     pub fn serving(&self) -> bool {
         !self.paused() && !self.changed_outside()
     }
 
     /// Whether the vault is new, locked or open. Locks it first if its time
     /// is over.
+    #[must_use]
     pub fn vault_state(&self) -> VaultState {
         self.expire();
         self.vault.state()
     }
 
+    #[must_use]
     pub fn unlocked_until(&self) -> Option<chrono::DateTime<chrono::Utc>> {
         self.vault.unlocked_until()
     }
 
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
+    #[must_use]
     pub fn unlock_minutes(&self) -> u32 {
-        let chosen = self.book.read().unwrap().unlock_minutes;
+        let chosen = self.book.read().expect(POISONED).unlock_minutes;
         chosen
             .filter(|m| UNLOCK_MINUTES.contains(m))
             .unwrap_or(DEFAULT_UNLOCK_MINUTES)
@@ -274,9 +334,18 @@ impl Broker {
     }
 
     /// Set the first password; the vault is then open.
+    ///
+    /// # Errors
+    ///
+    /// A password is already set, the new one is too weak, or the credential
+    /// store fails.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     pub fn create_vault(&self, password: &Secret) -> Result<()> {
-        let _changing = self.changing.lock().unwrap();
-        let settings = self.raw.read().unwrap().clone();
+        let _changing = self.changing.lock().expect(POISONED);
+        let settings = self.raw.read().expect(POISONED).clone();
         let reset = self.kc.get(RESET)?;
         let after_reset = reset.is_some_and(|r| r.expose() == sha256(settings.as_bytes()));
         self.vault.create(password, self.unlock_time())?;
@@ -297,6 +366,10 @@ impl Broker {
 
     /// Unlock, and find out whether the settings are the ones this app
     /// saved: the stamp alone could be forged by whoever writes the store.
+    ///
+    /// # Errors
+    ///
+    /// The password is wrong, or the credential store fails.
     pub fn unlock(&self, password: &Secret) -> Result<()> {
         self.unlock_for(password, self.unlock_time())?;
         // Not a time an outside change chose.
@@ -308,14 +381,22 @@ impl Broker {
     }
 
     /// [`Broker::unlock`] for another length of time, for tests.
+    ///
+    /// # Errors
+    ///
+    /// As [`Broker::unlock`].
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     pub fn unlock_for(&self, password: &Secret, lasts: Duration) -> Result<()> {
         // An unlock that ran out and was not locked yet ends what it gave.
         if self.vault.state() != VaultState::Unlocked {
             self.expire();
             self.clear_extras();
         }
-        let _changing = self.changing.lock().unwrap();
-        let settings = self.raw.read().unwrap().clone();
+        let _changing = self.changing.lock().expect(POISONED);
+        let settings = self.raw.read().expect(POISONED).clone();
         self.vault
             .unlock(password, lasts, settings.as_bytes(), |ours| {
                 if !ours {
@@ -329,7 +410,7 @@ impl Broker {
 
     /// The entries that hold the secrets' values.
     fn entries(&self) -> Vec<String> {
-        let book = self.book.read().unwrap();
+        let book = self.book.read().expect(POISONED);
         book.secret.iter().map(SecretEntry::keychain_name).collect()
     }
 
@@ -339,7 +420,7 @@ impl Broker {
         if self.changed_outside() {
             return;
         }
-        let settings = self.raw.read().unwrap().clone();
+        let settings = self.raw.read().expect(POISONED).clone();
         if let Err(e) = self
             .vault
             .finish_change(&self.entries(), settings.as_bytes())
@@ -351,10 +432,18 @@ impl Broker {
     /// Whether the value of `secret` is stored under its present settings.
     /// `false` after a reset, or after its settings were changed outside. An
     /// error: the credential store did not say.
+    ///
+    /// # Errors
+    ///
+    /// The credential store fails.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     pub fn has_value(&self, secret: &SecretEntry) -> Result<bool> {
         let name = secret.keychain_name();
         // Held while the store is read, so that a change forgets it after.
-        let mut stored = self.stored.lock().unwrap();
+        let mut stored = self.stored.lock().expect(POISONED);
         if let Some(has) = stored.get(&name) {
             return Ok(*has);
         }
@@ -364,7 +453,7 @@ impl Broker {
     }
 
     fn forget_stored(&self) {
-        self.stored.lock().unwrap().clear();
+        self.stored.lock().expect(POISONED).clear();
     }
 
     fn unlocked(&self) {
@@ -444,7 +533,7 @@ impl Broker {
             return Ok(vec![]);
         }
         let extra = self.extras(session);
-        let book = self.book.read().unwrap();
+        let book = self.book.read().expect(POISONED);
         let merged = book
             .role(&session.role)
             .filter(|r| r.token_sha256 == session.token_hash)
@@ -461,7 +550,7 @@ impl Broker {
         if self.vault.state() != VaultState::Unlocked {
             return vec![];
         }
-        session.extra.lock().unwrap().clone()
+        session.extra.lock().expect(POISONED).clone()
     }
 
     /// A window of `session` holds while this stays the same.
@@ -473,7 +562,7 @@ impl Broker {
     /// role it has must allow that.
     pub(crate) fn terminal_allowed(&self, session: &Session) -> bool {
         let extra = self.extras(session);
-        let book = self.book.read().unwrap();
+        let book = self.book.read().expect(POISONED);
         book.role(&session.role).is_some_and(|role| {
             let also = role.also.iter().map(|name| role_id(&role.project, name));
             role.terminal
@@ -506,7 +595,7 @@ impl Broker {
             used_at: Mutex::new(now),
             approvals: self.approvals.clone(),
         });
-        let mut sessions = self.sessions.lock().unwrap();
+        let mut sessions = self.sessions.lock().expect(POISONED);
         sessions.retain(|s| s.strong_count() > 0);
         sessions.push(Arc::downgrade(&session));
         session
@@ -515,20 +604,32 @@ impl Broker {
     /// The sessions that are still there. The registry is not locked any
     /// more when one of them is dropped.
     fn live(&self) -> Vec<Arc<Session>> {
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock().expect(POISONED);
         sessions.iter().filter_map(Weak::upgrade).collect()
     }
 
     /// The sessions and extra roles held in memory, whatever shows them.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     #[cfg(feature = "test-clock")]
     pub fn held(&self) -> (usize, usize) {
         let live = self.live();
-        let extras = live.iter().map(|s| s.extra.lock().unwrap().len()).sum();
+        let extras = live
+            .iter()
+            .map(|s| s.extra.lock().expect(POISONED).len())
+            .sum();
         (live.len(), extras)
     }
 
     /// The open sessions of agents that have said who they are and whose
     /// token still works. None while locked.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
+    #[must_use]
     pub fn sessions(&self) -> Vec<SessionInfo> {
         if self.vault_state() != VaultState::Unlocked {
             return vec![];
@@ -546,9 +647,9 @@ impl Broker {
                     id: s.id,
                     role: s.role.clone(),
                     client: sanitised_client(s.client.get()?),
-                    extra: s.extra.lock().unwrap().clone(),
+                    extra: s.extra.lock().expect(POISONED).clone(),
                     opened_at: s.opened_at,
-                    used_at: *s.used_at.lock().unwrap(),
+                    used_at: *s.used_at.lock().expect(POISONED),
                 })
             })
             .collect()
@@ -573,7 +674,7 @@ impl Broker {
         epoch: u64,
         change: impl FnOnce(&[String]) -> Vec<String>,
     ) -> Result<()> {
-        let mut extra = session.extra.lock().unwrap();
+        let mut extra = session.extra.lock().expect(POISONED);
         if self.vault.state() != VaultState::Unlocked || self.epoch() != epoch {
             return invalid("agentkeys was locked or changed just now; nothing was given");
         }
@@ -581,7 +682,7 @@ impl Broker {
         if !roles.is_empty() && !self.serving() {
             return invalid("agentkeys gives no agent anything right now");
         }
-        let book = self.book.read().unwrap();
+        let book = self.book.read().expect(POISONED);
         let role = book
             .role(&session.role)
             .filter(|r| r.token_sha256 == session.token_hash);
@@ -602,6 +703,15 @@ impl Broker {
     }
 
     /// Replace the extra roles of the session `id` with `roles` (role ids).
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, the session is gone, or one of `roles` is no other
+    /// role of its project.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     pub fn set_session_roles(&self, id: u64, mut roles: Vec<String>) -> Result<()> {
         let epoch = self.epoch();
         self.require_unlocked()?;
@@ -618,6 +728,10 @@ impl Broker {
 
     /// Set the roles (names of the same project) every session of the role
     /// `id` has too.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, there is no such role, or `also` is not valid.
     pub fn set_role_also(&self, id: &str, also: Vec<String>) -> Result<()> {
         self.change(|book| {
             role_mut(book, id)?.also = also;
@@ -632,7 +746,7 @@ impl Broker {
         self.approvals.revoke(
             |session, preset| self.ticket(session, preset),
             |wanted| {
-                let book = self.book.read().unwrap();
+                let book = self.book.read().expect(POISONED);
                 book.role(wanted).map(|r| book.reached(r))
             },
         );
@@ -675,11 +789,20 @@ impl Broker {
     }
 
     /// Also makes a new vault key and seals every value under it.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, the settings were changed outside, the current
+    /// password is wrong, the new one is too weak, or the store fails.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     pub fn change_password(&self, current: &Secret, new: &Secret) -> Result<()> {
-        let _changing = self.changing.lock().unwrap();
+        let _changing = self.changing.lock().expect(POISONED);
         self.require_unlocked()?;
         self.require_ours()?;
-        let settings = self.raw.read().unwrap().clone();
+        let settings = self.raw.read().expect(POISONED).clone();
         self.vault
             .change_password(current, new, &self.entries(), settings.as_bytes())
     }
@@ -693,6 +816,7 @@ impl Broker {
 
     /// Whether the person still has to hear that another program had the
     /// server's port.
+    #[must_use]
     pub fn port_warning(&self) -> bool {
         self.dir.join(PORT_TAKEN).exists()
     }
@@ -704,6 +828,9 @@ impl Broker {
         self.notify();
     }
 
+    /// # Errors
+    ///
+    /// agentkeys is locked, or the marker file cannot be removed.
     pub fn dismiss_port_warning(&self) -> Result<()> {
         self.require_unlocked()?;
         match std::fs::remove_file(self.dir.join(PORT_TAKEN)) {
@@ -715,6 +842,10 @@ impl Broker {
         }
     }
 
+    /// # Errors
+    ///
+    /// agentkeys is locked, the time is not one of [`UNLOCK_MINUTES`], or the
+    /// settings cannot be saved.
     pub fn set_unlock_minutes(&self, minutes: u32) -> Result<()> {
         if !UNLOCK_MINUTES.contains(&minutes) {
             return invalid("choose 1 hour, 8 hours, 24 hours or 5 days");
@@ -733,8 +864,16 @@ impl Broker {
     /// the password. Settings and roles stay, but every role gets a token
     /// nobody has: whoever could not type the password may have written the
     /// file. Returns the roles to connect again.
+    ///
+    /// # Errors
+    ///
+    /// The settings file or the credential store cannot be written.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     pub fn reset_vault(&self) -> Result<Vec<String>> {
-        let _changing = self.changing.lock().unwrap();
+        let _changing = self.changing.lock().expect(POISONED);
         self.lock();
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.approvals.deny_unlock();
@@ -750,7 +889,7 @@ impl Broker {
         }
         let mut book = self.book();
         for role in &mut book.role {
-            role.token_sha256 = sha256(new_token()?.as_bytes());
+            role.token_sha256 = unknown_token_hash()?;
         }
         let roles: Vec<String> = book.role.iter().map(Role::id).collect();
         if !roles.is_empty() {
@@ -760,12 +899,12 @@ impl Broker {
             if !self.changed_outside() {
                 self.stamp(&raw)?;
             }
-            *self.raw.write().unwrap() = raw;
-            *self.book.write().unwrap() = book;
+            *self.raw.write().expect(POISONED) = raw;
+            *self.book.write().expect(POISONED) = book;
         }
         // So that the next password takes these settings as they are.
         if !self.changed_outside() {
-            let hash = sha256(self.raw.read().unwrap().as_bytes());
+            let hash = sha256(self.raw.read().expect(POISONED).as_bytes());
             self.kc.set(RESET, Secret::new(hash))?;
         }
         self.vault.destroy()?;
@@ -773,6 +912,10 @@ impl Broker {
     }
 
     /// Answer a question from the app's window.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked and the question is about a call.
     pub fn answer(&self, id: u64, answer: Answer) -> Result<bool> {
         // Read before anything else: a lock from here on grants nothing.
         let epoch = self.epoch();
@@ -845,6 +988,12 @@ impl Broker {
         given.map(|()| true)
     }
 
+    /// Turn answers in the terminal on or off for a role.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, there is no such role, or the settings cannot be
+    /// saved.
     pub fn set_role_terminal(&self, id: &str, on: bool) -> Result<()> {
         self.change(|book| {
             role_mut(book, id)?.terminal = on;
@@ -856,6 +1005,11 @@ impl Broker {
 
     /// Add a secret, or change the settings of the one with this name.
     /// `value` is needed for a new one; `None` keeps the stored value.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, the entry or value is not valid, or it cannot be
+    /// saved.
     pub fn save_secret(&self, entry: SecretEntry, value: Option<Secret>, new: bool) -> Result<()> {
         let value = value.map(trimmed).transpose()?;
         self.change(|book| put_secret(book, entry, value, new))
@@ -863,6 +1017,11 @@ impl Broker {
 
     /// Answer an access request with a new secret: add it and set `grant`
     /// for it on the role that asked, both or neither.
+    ///
+    /// # Errors
+    ///
+    /// The question is no longer open, `grant` gives nothing, or as
+    /// [`Broker::save_secret`].
     pub fn add_requested_secret(
         &self,
         question: u64,
@@ -887,6 +1046,9 @@ impl Broker {
         Ok(())
     }
 
+    /// # Errors
+    ///
+    /// agentkeys is locked, or the settings cannot be saved.
     pub fn delete_secret(&self, name: &str) -> Result<()> {
         self.change(|book| {
             book.secret.retain(|s| s.name != name);
@@ -898,13 +1060,17 @@ impl Broker {
     }
 
     /// Add a role and return its token: the only time it is shown.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, the role is not valid, or it cannot be saved.
     pub fn add_role(
         &self,
         project: &str,
         name: &str,
         grants: BTreeMap<String, Grant>,
     ) -> Result<String> {
-        let token = new_token()?;
+        let mut token = new_token()?;
         self.change(|book| {
             book.role.push(Role {
                 project: project.to_string(),
@@ -916,10 +1082,15 @@ impl Broker {
             });
             Ok(None)
         })?;
-        Ok(token)
+        Ok(std::mem::take(&mut *token))
     }
 
     /// Change what a role may do. It holds from the agent's next call.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, there is no such role, or the grants are not
+    /// valid.
     pub fn set_grants(&self, id: &str, grants: BTreeMap<String, Grant>) -> Result<()> {
         self.change(|book| {
             role_mut(book, id)?.grants = grants;
@@ -930,17 +1101,24 @@ impl Broker {
     }
 
     /// Replace a role's token; the old one stops working at once.
+    ///
+    /// # Errors
+    ///
+    /// agentkeys is locked, there is no such role, or it cannot be saved.
     pub fn new_role_token(&self, id: &str) -> Result<String> {
-        let token = new_token()?;
+        let mut token = new_token()?;
         self.change(|book| {
             role_mut(book, id)?.token_sha256 = sha256(token.as_bytes());
             Ok(None)
         })?;
         self.approvals.deny_all(Some(id));
         self.approvals.forgive(id, None);
-        Ok(token)
+        Ok(std::mem::take(&mut *token))
     }
 
+    /// # Errors
+    ///
+    /// agentkeys is locked, or the settings cannot be saved.
     pub fn delete_role(&self, id: &str) -> Result<()> {
         self.change(|book| {
             if let Some(gone) = book.role(id).cloned() {
@@ -957,30 +1135,49 @@ impl Broker {
     }
 
     /// The role `token` belongs to: its id and the token's hash.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
+    #[must_use]
     pub fn authenticate(&self, token: &str) -> Option<(String, String)> {
         // Comparing hashes leaks nothing useful about a 256-bit token.
         let hash = sha256(token.as_bytes());
-        let book = self.book.read().unwrap();
+        let book = self.book.read().expect(POISONED);
         let role = book.role.iter().find(|r| r.token_sha256 == hash)?;
         Some((role.id(), hash))
     }
 
     /// What a new session of the role may do right now.
+    ///
+    /// # Errors
+    ///
+    /// The settings do not make valid presets.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
     pub fn presets(&self, role: &str) -> Result<Vec<Preset>> {
         if !self.serving() {
             return Ok(vec![]);
         }
-        let book = self.book.read().unwrap();
+        let book = self.book.read().expect(POISONED);
         match book.role(role).and_then(|r| book.merged(r, &[])) {
             Some(r) => book.presets(&r),
             None => Ok(vec![]),
         }
     }
 
+    /// # Errors
+    ///
+    /// The audit database cannot be opened.
     pub fn open_audit(&self) -> Result<LocalSqlite> {
         LocalSqlite::open(&self.dir.join("audit.db"))
     }
 
+    /// # Errors
+    ///
+    /// agentkeys is locked, or the audit database cannot be read.
     pub fn recent_activity(&self, limit: usize) -> Result<Vec<Activity>> {
         self.require_unlocked()?;
         let answers = self.answers();
@@ -1007,7 +1204,7 @@ impl Broker {
 
     fn note(&self, line: &str) -> std::io::Result<()> {
         // So that nothing is added between reading and cutting.
-        let _noting = self.noting.lock().unwrap();
+        let _noting = self.noting.lock().expect(POISONED);
         let path = self.dir.join(ANSWERS);
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > ANSWERS_BYTES) {
             let text = std::fs::read_to_string(&path)?;
@@ -1048,7 +1245,7 @@ impl Broker {
         &self,
         edit: impl FnOnce(&mut Book) -> Result<Option<(String, Secret)>>,
     ) -> Result<()> {
-        let _changing = self.changing.lock().unwrap();
+        let _changing = self.changing.lock().expect(POISONED);
         self.require_unlocked()?;
         self.require_ours()?;
         let old = self.book();
@@ -1137,12 +1334,12 @@ impl Broker {
         self.write_file(&raw)?;
         self.stamp(&raw)?;
         self.vault.keep_signature(signature)?;
-        *self.raw.write().unwrap() = raw;
-        *self.book.write().unwrap() = book;
+        *self.raw.write().expect(POISONED) = raw;
+        *self.book.write().expect(POISONED) = book;
         self.epoch.fetch_add(1, Ordering::SeqCst);
         // A deleted role is no session's extra role any more.
         for session in self.live() {
-            session.retain(|id| self.book.read().unwrap().role(id).is_some());
+            session.retain(|id| self.book.read().expect(POISONED).role(id).is_some());
         }
         // Questions about something that is now different are over.
         self.revoke();
@@ -1165,6 +1362,14 @@ pub(crate) struct RolePresets {
     pub(crate) session: Arc<Session>,
 }
 
+impl std::fmt::Debug for RolePresets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RolePresets")
+            .field("role", &self.session.role)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PresetSource for RolePresets {
     fn list(&self) -> Result<Vec<Preset>> {
         self.session.touch();
@@ -1180,6 +1385,8 @@ impl PresetSource for RolePresets {
 fn trimmed(value: Secret) -> Result<Secret> {
     match value.expose().trim() {
         "" => invalid("the value is empty"),
+        // Nothing around it: no second copy of the value.
+        v if v.len() == value.expose().len() => Ok(value),
         v => Ok(Secret::new(v.to_string())),
     }
 }
@@ -1231,13 +1438,25 @@ fn invalid<T>(message: &str) -> Result<T> {
     Err(WardenError::Validation(message.into()))
 }
 
-fn new_token() -> Result<String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|e| WardenError::Executor(e.to_string()))?;
-    Ok(format!(
-        "ak_{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-    ))
+fn new_token() -> Result<Zeroizing<String>> {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    getrandom::fill(bytes.as_mut_slice()).map_err(|e| WardenError::Executor(e.to_string()))?;
+    let mut encoded = Zeroizing::new([0u8; 43]);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode_slice(bytes.as_slice(), encoded.as_mut_slice())
+        .map_err(|e| WardenError::Executor(e.to_string()))?;
+    let encoded = std::str::from_utf8(encoded.as_slice())
+        .map_err(|e| WardenError::Executor(e.to_string()))?;
+    // Room for all of it from the start, so that no copy is left behind.
+    let mut token = Zeroizing::new(String::with_capacity(46));
+    token.push_str("ak_");
+    token.push_str(encoded);
+    Ok(token)
+}
+
+/// The hash of a token nobody has.
+fn unknown_token_hash() -> Result<String> {
+    Ok(sha256(new_token()?.as_bytes()))
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -1275,6 +1494,46 @@ impl KeychainStore for Present {
 mod tests {
     use super::*;
     use mcp_warden_core::keychain::memory::InMemoryKeychain;
+
+    #[test]
+    fn debug_output_holds_no_secret() {
+        const PASSWORD: &str = "debug test passphrase";
+        const VALUE: &str = "sk-debug-value";
+        let dir = tempfile::tempdir().unwrap();
+        let kdf = Kdf {
+            memory_kib: 8,
+            passes: 1,
+            lanes: 1,
+        };
+        let kc = Arc::new(InMemoryKeychain::new());
+        let broker = Arc::new(Broker::open_with(dir.path(), kc, kdf).unwrap());
+        broker.create_vault(&Secret::new(PASSWORD.into())).unwrap();
+        let entry = serde_json::from_value(serde_json::json!({
+            "name": "shop",
+            "base_url": "https://api.example.com",
+            "send": { "type": "bearer" },
+        }))
+        .unwrap();
+        broker
+            .save_secret(entry, Some(Secret::new(VALUE.into())), true)
+            .unwrap();
+        let token = broker.add_role("web", "builder", BTreeMap::new()).unwrap();
+        assert_eq!(token.len(), 46);
+        let hash = sha256(token.as_bytes());
+        let presets = RolePresets {
+            broker: broker.clone(),
+            session: broker.new_session("web/builder", &hash),
+        };
+        let shown = format!(
+            "{broker:?} {presets:?} {:?} {:?}",
+            broker.vault, broker.approvals
+        );
+        for secret in [PASSWORD, VALUE, token.as_str(), hash.as_str()] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        assert!(shown.contains("vault_state: Unlocked"), "{shown}");
+        assert!(shown.contains("web/builder"), "{shown}");
+    }
 
     #[test]
     fn the_answered_file_keeps_the_newest_lines_only() {

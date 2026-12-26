@@ -77,7 +77,7 @@ struct Shared {
 }
 
 /// What the screen is told, from the event loop.
-pub enum Note {
+pub(crate) enum Note {
     /// A new window has been drawn on screen.
     Shown,
     /// The window is this high.
@@ -87,6 +87,25 @@ pub enum Note {
 }
 
 type Notes = Box<dyn Fn(Note)>;
+
+/// The pointer, as far as its cursor is concerned.
+#[derive(Clone, Copy, PartialEq)]
+enum PointerHover {
+    Outside,
+    /// Over the surface, no cursor set yet.
+    InsideUnset,
+    /// Over the surface, with this cursor set.
+    Inside(CursorIcon),
+}
+
+/// How far the drawing of a surface has come.
+#[derive(Clone, Copy, PartialEq)]
+enum DrawState {
+    NotDrawn,
+    Drawn,
+    /// The screen was told that it is shown.
+    ShownNotified,
+}
 
 impl Shared {
     fn tell(&self, note: Note) {
@@ -106,7 +125,7 @@ fn shared() -> Rc<Shared> {
 
 /// Whether the question on screen takes typed text. Saying no gives the
 /// keyboard back.
-pub fn typing(allowed: bool) {
+pub(crate) fn typing(allowed: bool) {
     let shared = shared();
     if !allowed {
         shared.clicked.set(false);
@@ -115,12 +134,12 @@ pub fn typing(allowed: bool) {
 }
 
 /// Another window is to get the keyboard.
-pub fn release_keyboard() {
+pub(crate) fn release_keyboard() {
     shared().clicked.set(false);
 }
 
 /// `f` is told of each [`Note`].
-pub fn on_note(f: impl Fn(Note) + 'static) {
+pub(crate) fn on_note(f: impl Fn(Note) + 'static) {
     *shared().notes.borrow_mut() = Some(Box::new(f));
 }
 
@@ -141,12 +160,18 @@ fn interactivity(typing: bool, clicked: bool) -> KeyboardInteractivity {
 
 /// The height on a screen this high: a low screen at a large scale gets a
 /// lower window, and the text scrolls.
+#[expect(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "clamped to 440..560"
+)]
 fn height_for(screen: i32) -> u32 {
     (screen - 100).clamp(440, HEIGHT as i32) as u32
 }
 
 /// Where a notch of the wheel or a stroke of a finger takes the content.
 /// Wayland counts down as positive, Slint up.
+#[expect(clippy::cast_possible_truncation, reason = "Slint takes f32 pixels")]
 fn scroll(absolute: f64, discrete: i32, value120: i32) -> f32 {
     // As winit does it on the other path: 60 pixels a notch.
     let notches = if value120 != 0 {
@@ -154,7 +179,7 @@ fn scroll(absolute: f64, discrete: i32, value120: i32) -> f32 {
     } else {
         f64::from(discrete)
     };
-    if notches != 0.0 {
+    if value120 != 0 || discrete != 0 {
         (-notches * 60.0) as f32
     } else {
         -absolute as f32
@@ -201,7 +226,7 @@ fn key_text(event: &KeyEvent, control: bool) -> Option<SharedString> {
 
 /// Make this the platform of Slint, if the session is Wayland with a layer
 /// shell. `false`: nothing was done and nothing was shown.
-pub fn start() -> bool {
+pub(crate) fn start() -> bool {
     if std::env::var_os(OVERRIDE).is_some_and(|v| v == "window")
         || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty())
     {
@@ -254,7 +279,7 @@ fn connect() -> Result<LayerPlatform, Box<dyn std::error::Error>> {
         pointer: None,
         keyboard: None,
         touch: None,
-        over: None,
+        over: PointerHover::Outside,
         focused: false,
         control: false,
         down: Vec::new(),
@@ -279,7 +304,7 @@ fn connect() -> Result<LayerPlatform, Box<dyn std::error::Error>> {
     let (send, receive) = channel::channel();
     event_loop
         .handle()
-        .insert_source(receive, |event, _, state: &mut State| match event {
+        .insert_source(receive, |event, (), state: &mut State| match event {
             channel::Event::Msg(Message::Run(f)) => f(),
             channel::Event::Msg(Message::Quit) => state.quit = true,
             channel::Event::Closed => {}
@@ -380,8 +405,8 @@ struct Adapter {
 }
 
 impl Adapter {
-    fn new(shared: Rc<Shared>) -> Rc<Adapter> {
-        Rc::new_cyclic(|weak: &std::rc::Weak<Adapter>| Adapter {
+    fn new(shared: Rc<Shared>) -> Rc<Self> {
+        Rc::new_cyclic(|weak: &std::rc::Weak<Self>| Self {
             window: slint::Window::new(weak.clone()),
             renderer: SoftwareRenderer::new_with_repaint_buffer_type(RepaintBufferType::NewBuffer),
             size: Cell::new(PhysicalSize::new(WIDTH, HEIGHT)),
@@ -454,6 +479,7 @@ struct Xrgb {
 }
 
 impl TargetPixel for Xrgb {
+    #[expect(clippy::cast_possible_truncation, reason = "at most 255")]
     fn blend(&mut self, color: PremultipliedRgbaColor) {
         let rest = u16::from(u8::MAX - color.alpha);
         let mix = |under: u8, over: u8| (u16::from(under) * rest / 255) as u8 + over;
@@ -463,7 +489,7 @@ impl TargetPixel for Xrgb {
     }
 
     fn from_rgb(r: u8, g: u8, b: u8) -> Self {
-        Xrgb { b, g, r, x: 255 }
+        Self { b, g, r, x: 255 }
     }
 }
 
@@ -479,8 +505,7 @@ struct Surface {
     configured: bool,
     /// A frame is with the compositor: no new one until it asks.
     pending: bool,
-    drawn: bool,
-    told_shown: bool,
+    draw_state: DrawState,
     interactivity: KeyboardInteractivity,
 }
 
@@ -505,8 +530,8 @@ struct Finger {
 
 struct State {
     conn: Connection,
-    qh: QueueHandle<State>,
-    loops: LoopHandle<'static, State>,
+    qh: QueueHandle<Self>,
+    loops: LoopHandle<'static, Self>,
     registry: RegistryState,
     seats: SeatState,
     outputs: OutputState,
@@ -521,8 +546,7 @@ struct State {
     pointer: Option<ThemedPointer>,
     keyboard: Option<WlKeyboard>,
     touch: Option<WlTouch>,
-    /// While the pointer is over the surface, the cursor set there.
-    over: Option<Option<CursorIcon>>,
+    over: PointerHover,
     /// The surface has the keyboard.
     focused: bool,
     control: bool,
@@ -562,15 +586,14 @@ impl State {
             scale: 1.0,
             configured: false,
             pending: false,
-            drawn: false,
-            told_shown: false,
+            draw_state: DrawState::NotDrawn,
             interactivity: KeyboardInteractivity::None,
         });
     }
 
     fn close(&mut self) {
         self.surface = None;
-        self.over = None;
+        self.over = PointerHover::Outside;
         self.finger = None;
         self.shared.clicked.set(false);
         self.unfocus();
@@ -596,13 +619,13 @@ impl State {
                 s.layer.commit();
             }
         }
-        if let Some(set) = &mut self.over {
+        if self.over != PointerHover::Outside {
             let want = self.shared.cursor.get().unwrap_or(CursorIcon::Default);
-            if *set != Some(want)
+            if self.over != PointerHover::Inside(want)
                 && let Some(pointer) = &self.pointer
                 && pointer.set_cursor(&self.conn, want).is_ok()
             {
-                *set = Some(want);
+                self.over = PointerHover::Inside(want);
             }
         }
         self.draw();
@@ -618,6 +641,11 @@ impl State {
                 .is_some_and(|a| a.window.has_active_animations())
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "Wayland takes i32 sizes of a small window"
+    )]
     fn draw(&mut self) {
         let (Some(s), Some(adapter)) = (&mut self.surface, &self.adapter) else {
             return;
@@ -655,10 +683,18 @@ impl State {
         wl.damage_buffer(0, 0, w, h);
         wl.commit();
         s.pending = true;
-        s.drawn = true;
+        if s.draw_state == DrawState::NotDrawn {
+            s.draw_state = DrawState::Drawn;
+        }
     }
 
     /// Tell Slint the size in pixels, after the size or the scale changed.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a small window at a positive scale"
+    )]
     fn resize(&mut self) {
         let (Some(s), Some(adapter)) = (&self.surface, &self.adapter) else {
             return;
@@ -685,7 +721,7 @@ impl State {
 
     fn set_scale(&mut self, scale: f32) {
         if let Some(s) = &mut self.surface
-            && s.scale != scale
+            && s.scale.to_bits() != scale.to_bits()
         {
             s.scale = scale;
             self.resize();
@@ -785,6 +821,7 @@ impl LayerShellHandler for State {
 }
 
 impl CompositorHandler for State {
+    #[expect(clippy::cast_precision_loss, reason = "a small whole scale")]
     fn scale_factor_changed(
         &mut self,
         _: &Connection,
@@ -804,7 +841,8 @@ impl CompositorHandler for State {
         }
         let Some(s) = &mut self.surface else { return };
         s.pending = false;
-        if s.drawn && !std::mem::replace(&mut s.told_shown, true) {
+        if s.draw_state == DrawState::Drawn {
+            s.draw_state = DrawState::ShownNotified;
             self.shared.tell(Note::Shown);
         }
     }
@@ -855,11 +893,15 @@ impl CompositorHandler for State {
 }
 
 impl Dispatch<WpFractionalScaleV1, ()> for State {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "scales are small numbers of 120ths"
+    )]
     fn event(
         state: &mut Self,
         proxy: &WpFractionalScaleV1,
         event: wp_fractional_scale_v1::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -907,7 +949,7 @@ impl SeatHandler for State {
                         &seat,
                         None,
                         self.loops.clone(),
-                        Box::new(|state: &mut State, _, event| state.key(&event, true)),
+                        Box::new(|state: &mut Self, _, event| state.key(&event, true)),
                     )
                     .ok();
             }
@@ -926,7 +968,7 @@ impl SeatHandler for State {
         capability: Capability,
     ) {
         match capability {
-            Capability::Pointer => (self.pointer, self.over) = (None, None),
+            Capability::Pointer => (self.pointer, self.over) = (None, PointerHover::Outside),
             Capability::Keyboard => {
                 if let Some(k) = self.keyboard.take()
                     && k.version() >= 3
@@ -1034,6 +1076,7 @@ impl KeyboardHandler for State {
     }
 }
 
+#[expect(clippy::cast_possible_truncation, reason = "Slint takes f32 positions")]
 fn at(position: (f64, f64)) -> LogicalPosition {
     LogicalPosition::new(position.0 as f32, position.1 as f32)
 }
@@ -1059,11 +1102,11 @@ impl PointerHandler for State {
             };
             match event.kind {
                 PointerEventKind::Enter { .. } => {
-                    self.over = Some(None);
+                    self.over = PointerHover::InsideUnset;
                     self.send(WindowEvent::PointerMoved { position });
                 }
                 PointerEventKind::Leave { .. } => {
-                    self.over = None;
+                    self.over = PointerHover::Outside;
                     self.send(WindowEvent::PointerExited);
                 }
                 PointerEventKind::Motion { .. } => {
@@ -1127,6 +1170,7 @@ impl TouchHandler for State {
         });
     }
 
+    #[expect(clippy::cast_possible_truncation, reason = "Slint takes f32 pixels")]
     fn motion(
         &mut self,
         _: &Connection,
