@@ -49,9 +49,11 @@ MINGW* | MSYS*)
 		1c2772b0edfb0f96a7524734d6c8fac1fc011f26221faf88f3ed2c950f0c06c0
 	rm -rf "$dir/NSIS"
 	mkdir -p "$dir"
-	unzip -q "$tmp/nsis.zip" -d "$tmp"
+	# The runners have no unzip; the tar of Windows itself reads zip files.
+	untar=$(cygpath -u "$SYSTEMROOT")/System32/tar.exe
+	"$untar" -xf "$(cygpath -w "$tmp/nsis.zip")" -C "$(cygpath -w "$tmp")"
 	mv "$tmp/nsis-3.09" "$dir/NSIS"
-	unzip -q "$tmp/appid.zip" ReleaseUnicode/ApplicationID.dll -d "$tmp"
+	"$untar" -xf "$(cygpath -w "$tmp/appid.zip")" -C "$(cygpath -w "$tmp")" ReleaseUnicode/ApplicationID.dll
 	mkdir -p "$dir/NSIS/Plugins/x86-unicode"
 	cp "$tmp/ReleaseUnicode/ApplicationID.dll" "$dir/NSIS/Plugins/x86-unicode/"
 	get "$dir/NSIS/Plugins/x86-unicode/nsis_tauri_utils.dll" \
