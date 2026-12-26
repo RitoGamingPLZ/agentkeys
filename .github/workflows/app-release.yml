@@ -57,26 +57,31 @@ jobs:
           xvfb xauth dbus dbus-x11 gnome-keyring libfuse2
       - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
-          tool: tauri-cli@2.13.1
+          tool: tauri-cli@2.13.1,cargo-about@0.9.3
       - name: Set the version
         run: sh packaging/agentkeys/set-version.sh "$VERSION"
+      - name: List the licences of everything inside
+        working-directory: app
+        run: |
+          cargo about generate --locked --fail -c ../packaging/agentkeys/licences/about.toml \
+            ../packaging/agentkeys/licences/third-party.hbs -o THIRD-PARTY.txt
+          { printf '\n%80s\n' '' | tr ' ' '='; echo 'Inter font'; echo; cat ui/fonts/LICENSE-Inter.txt; } >>THIRD-PARTY.txt
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         working-directory: app
         run: |
-          cargo tauri build --ci --bundles nsis -- --locked
+          cargo tauri build --ci --config ../packaging/agentkeys/licences/bundle.json --bundles nsis -- --locked
           mkdir ../dist
           cp target/release/bundle/nsis/*-setup.exe ../dist/agentkeys-windows-x64-setup.exe
           mkdir portable
-          cp target/release/agentkeys.exe LICENSE portable/
-          cp ../LICENSE portable/LICENSE-mcp-warden.txt
+          cp target/release/agentkeys.exe LICENSE THIRD-PARTY.txt portable/
           powershell -NoProfile -Command "Compress-Archive -Path portable/* -DestinationPath ../dist/agentkeys-windows-x64-portable.zip"
       - name: Build (macOS, Apple chips only, ad-hoc signed)
         if: runner.os == 'macOS'
         working-directory: app
         run: |
-          cargo tauri build --ci --bundles app,dmg -- --locked
+          cargo tauri build --ci --config ../packaging/agentkeys/licences/bundle.json --bundles app,dmg -- --locked
           mkdir ../dist
           cp target/release/bundle/dmg/*.dmg ../dist/agentkeys-macos-arm64.dmg
           app=target/release/bundle/macos/agentkeys.app
@@ -89,10 +94,11 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
         run: |
-          cargo tauri build --ci --bundles deb,appimage -- --locked
+          cargo tauri build --ci --config ../packaging/agentkeys/licences/bundle.json --bundles deb,appimage -- --locked
           mkdir ../dist
           cp target/release/bundle/deb/*.deb ../dist/agentkeys-linux-x64.deb
           cp target/release/bundle/appimage/*.AppImage ../dist/agentkeys-linux-x64.AppImage
+          cp THIRD-PARTY.txt ../dist/
 
       # From here on the files a person downloads are installed and started,
       # on this throwaway runner.
@@ -163,6 +169,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # the release notes list the commits
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
@@ -174,9 +181,9 @@ jobs:
             sed "s|OWNER/agentkeys|$GITHUB_REPOSITORY|g" "$f" >"dist/$f"
           done
           cd dist
-          sha256sum agentkeys-* install-agentkeys.* >SHA256SUMS
+          sha256sum agentkeys-* install-agentkeys.* THIRD-PARTY.txt >SHA256SUMS
           cat SHA256SUMS
-          test "$(wc -l <SHA256SUMS)" -eq 7
+          test "$(wc -l <SHA256SUMS)" -eq 8
       # GitHub offers attestations for private repositories to companies only.
       - if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -195,10 +202,11 @@ jobs:
           latest=true
           [ "$newest" = "$TAG" ] || latest=false
           echo "latest=$latest" >>"$GITHUB_OUTPUT"
-          echo "Built from $GITHUB_SHA. Unsigned: see the README, section Install." >notes.md
-          if [ "$PRIVATE" != true ]; then
-            echo "Check a download: \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`" >>notes.md
-          fi
+          previous=$(gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' |
+            grep '^app-v' | grep -vx "$TAG" | sort -V | tail -n 1) || true
+          sh packaging/agentkeys/release-notes.sh "$VERSION" dist/SHA256SUMS \
+            "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$previous" >notes.md
+          cat notes.md >>"$GITHUB_STEP_SUMMARY"
           # A draft until every file is there, so "latest" is never half full.
           gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" \
             --title "agentkeys $VERSION" --notes-file notes.md

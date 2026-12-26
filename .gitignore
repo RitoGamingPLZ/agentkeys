@@ -10,3 +10,6 @@ Cargo.lock.bak
 /packaging/dist/
 /dist/
 /out/
+
+# made by app-release.yml, goes into the installers
+/app/THIRD-PARTY.txt
