@@ -1,0 +1,30 @@
+[package]
+name = "agentkeys-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+license = "Apache-2.0"
+publish = false
+description = "Headless CLI and local MCP server for agentkeys, sharing the desktop vault."
+
+[[bin]]
+name = "agentkeys-cli"
+path = "src/main.rs"
+
+[dependencies]
+agentkeys-broker = { path = "../broker" }
+mcp-warden = { path = "..", default-features = false }
+mcp-warden-core = { path = "../core", default-features = false }
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.29"
+is-terminal = "0.4"
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+zeroize = "1"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"

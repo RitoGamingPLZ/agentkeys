@@ -20,6 +20,15 @@ pub use book::{Book, Grant, Level, Role, SecretEntry, SendAs};
 pub use broker::{Activity, Broker, UNLOCK_MINUTES};
 pub use vault::{Kdf, VaultState};
 
+/// The account's own agentkeys data folder, derived from the OS rather than
+/// environment variables so a caller cannot redirect it.
+pub fn default_data_dir() -> Option<std::path::PathBuf> {
+    let warden = mcp_warden::osenv::account_config_dir()?;
+    // Windows: `<Roaming>\mcp-warden\mcp-warden\config`.
+    let up = if cfg!(windows) { 3 } else { 1 };
+    Some(warden.ancestors().nth(up)?.join("agentkeys"))
+}
+
 /// Bytes as lowercase hex.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;

@@ -89,6 +89,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "agentkeys-cli"
+version = "0.1.0"
+dependencies = [
+ "agentkeys-broker",
+ "anyhow",
+ "assert_cmd",
+ "chrono",
+ "clap",
+ "crossterm",
+ "is-terminal",
+ "mcp-warden",
+ "mcp-warden-core",
+ "predicates",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

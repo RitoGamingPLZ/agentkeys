@@ -279,10 +279,7 @@ async fn serve(core: Arc<Core>, broker: Arc<Broker>) {
 /// The account's own config folder, from the OS and not from environment
 /// variables, which whoever starts the app chooses.
 fn data_dir() -> Option<PathBuf> {
-    let warden = mcp_warden::osenv::account_config_dir()?;
-    // Windows: `<Roaming>\mcp-warden\mcp-warden\config`.
-    let up = if cfg!(windows) { 3 } else { 1 };
-    Some(warden.ancestors().nth(up)?.join("agentkeys"))
+    agentkeys_broker::default_data_dir()
 }
 
 /// The one running app holds this lock.

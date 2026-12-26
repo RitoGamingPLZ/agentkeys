@@ -1,0 +1,66 @@
+use assert_cmd::Command;
+use predicates::prelude::*;
+use tempfile::TempDir;
+
+fn cli() -> Command {
+    Command::cargo_bin("agentkeys-cli").unwrap()
+}
+
+#[test]
+fn help_and_version_work() {
+    cli()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("agentkeys-cli"));
+    cli()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("serve"))
+        .stdout(predicate::str::contains("connect"))
+        .stdout(predicate::str::contains("vault"));
+}
+
+#[test]
+fn status_json_works_in_empty_dir() {
+    let dir = TempDir::new().unwrap();
+    let out = cli()
+        .args(["--dir", dir.path().to_str().unwrap(), "status", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(value["url"], "http://127.0.0.1:47321/mcp");
+    assert!(value.get("vault").is_some());
+    assert!(value.get("secrets").is_none());
+    assert!(value.get("roles").is_none());
+}
+
+#[test]
+fn connect_prints_snippet_without_unlocking() {
+    cli()
+        .args(["connect", "shop/builder", "--client", "claude-code"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("claude mcp add"))
+        .stdout(predicate::str::contains("<ROLE_TOKEN>"));
+
+    cli()
+        .args(["connect", "shop/builder", "--client", "codex"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("[mcp_servers.agentkeys]"))
+        .stdout(predicate::str::contains(".gitignore"));
+}
+
+#[test]
+fn connect_rejects_bad_role_format() {
+    cli()
+        .args(["connect", "not-a-role"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("<project>/<name>"));
+}
