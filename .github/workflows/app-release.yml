@@ -1,7 +1,8 @@
 name: app-release
 # Every commit on main becomes release app-v0.1.<run number> when all checks
 # (ci.yml), all builds and all package tests passed. Version numbers are set in
-# the build only; nothing about them is committed. No secrets are needed: the
+# the build only; nothing about them is committed. No secrets are needed (only
+# the manual winget job at the end can use one): the
 # builds are unsigned (see packaging/agentkeys/README.md, "Signing").
 #
 # The last step commits the new cask and Scoop manifest to main. A push made
@@ -11,6 +12,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      winget:
+        description: Also open the winget-pkgs pull request (needs the secret WINGET_TOKEN)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -186,6 +192,8 @@ jobs:
   publish:
     needs: [checks, build]
     runs-on: ubuntu-24.04
+    outputs:
+      latest: ${{ steps.release.outputs.latest }}
     permissions:
       contents: write # the release, its tag and the manifest commit
       id-token: write # sign the provenance
@@ -245,6 +253,18 @@ jobs:
           gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" \
             --title "agentkeys $VERSION" --notes-file notes.md
           gh release edit "$TAG" --draft=false --latest="$latest"
+      # For winget, which is sent by hand or by the job below. The release is
+      # out already, so a failure here does not fail the run.
+      - name: winget manifests
+        continue-on-error: true
+        run: |
+          WINGET_OUT="$RUNNER_TEMP/winget" sh packaging/agentkeys/render.sh "$VERSION" \
+            dist/SHA256SUMS "$GITHUB_REPOSITORY" "$RUNNER_TEMP/winget-rest"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: winget
+          path: ${{ runner.temp }}/winget/
       # If main is protected against pushes, allow GitHub Actions to bypass
       # it, or this step fails after the release is already out.
       - name: Update the Homebrew cask and the Scoop manifest
@@ -264,3 +284,42 @@ jobs:
             sleep 10
           done
           exit 1
+
+  # Off unless a person starts this workflow by hand and ticks "winget".
+  # A job's "if" cannot read secrets, so the last step looks for the token.
+  winget:
+    name: winget pull request
+    needs: publish
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.winget &&
+      needs.publish.outputs.latest == 'true'
+    runs-on: windows-2025
+    continue-on-error: true # the release is out; never turn it red
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: winget
+          path: winget
+      - name: Get wingetcreate
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -OutFile "$env:RUNNER_TEMP/wingetcreate.exe" `
+            -Uri https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe
+          $hash = (Get-FileHash -Algorithm SHA256 "$env:RUNNER_TEMP/wingetcreate.exe").Hash
+          if ($hash -ne '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413') {
+            throw "wingetcreate.exe has the wrong SHA-256: $hash"
+          }
+      - name: Open the pull request
+        shell: pwsh
+        env:
+          # wingetcreate reads the token from here, not from the command line.
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
+            Write-Host '::notice::No secret WINGET_TOKEN: nothing sent to winget-pkgs.'
+            exit 0
+          }
+          $title = "New version: $env:GITHUB_REPOSITORY_OWNER.agentkeys version $env:VERSION"
+          & "$env:RUNNER_TEMP/wingetcreate.exe" submit --prtitle $title --no-open winget
+          exit $LASTEXITCODE

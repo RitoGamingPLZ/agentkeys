@@ -56,6 +56,11 @@ else
 	echo "skip: shellcheck not installed"
 fi
 
+echo "==> winget manifests"
+tmp=$(mktemp -d)
+sh packaging/agentkeys/check-winget.sh "$tmp"
+rm -rf "$tmp"
+
 echo "==> Install script check"
 sh packaging/agentkeys/test-install.sh
 

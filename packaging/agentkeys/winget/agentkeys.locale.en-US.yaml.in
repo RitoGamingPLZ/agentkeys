@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: @OWNER@.agentkeys
 PackageVersion: @VERSION@
 PackageLocale: en-US
@@ -9,5 +9,9 @@ PackageUrl: https://github.com/@REPO@
 License: GPL-3.0-only
 LicenseUrl: https://github.com/@REPO@/blob/main/app/LICENSE
 ShortDescription: Decide which AI agent may use which of your API keys
+Description: |-
+  A tray app in which you decide which AI agent may use which of your API keys.
+  This build is not code signed, so Windows may warn you before it runs.
+ReleaseNotesUrl: https://github.com/@REPO@/releases/tag/app-v@VERSION@
 ManifestType: defaultLocale
-ManifestVersion: 1.10.0
+ManifestVersion: 1.28.0
