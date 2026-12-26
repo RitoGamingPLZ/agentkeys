@@ -156,7 +156,7 @@ impl Core {
                 json!({"data": "{\"id\":1,\"note\":\"text\"},\n".repeat(200), "data_cut": true}),
             ),
             "access" => {
-                q = json!({"kind": "access", "service": "Vercel", "reason": "I need to read the build logs.", "url": "https://api.vercel.example.net"})
+                q = json!({"kind": "access", "service": "Vercel", "reason": "I need to read the build logs.", "url": "https://api.vercel.example.net", "needs": "read"})
             }
             "unlock" => q = json!({"kind": "unlock", "expires_at": later(120)}),
             "role" => {
@@ -272,6 +272,8 @@ impl Core {
                 entry,
                 value,
                 is_new,
+                question,
+                grant,
             } => {
                 self.open()?;
                 if !entry["base_url"].as_str().unwrap().starts_with("https://") {
@@ -280,6 +282,15 @@ impl Core {
                 let at = self.secrets.iter().position(|s| s["name"] == entry["name"]);
                 if is_new && value.is_none() {
                     return Err("Enter the secret value".into());
+                }
+                if let (Some(id), Some(grant)) = (question, grant) {
+                    let at = self.pending.iter().position(|q| q["id"] == id);
+                    let asked = self
+                        .pending
+                        .remove(at.ok_or("this question is no longer open")?);
+                    let name = entry["name"].as_str().unwrap().to_string();
+                    let role = asked["role"].as_str().unwrap();
+                    self.role(role)?["grants"][name] = grant;
                 }
                 match at {
                     Some(at) => self.secrets[at] = entry,
@@ -336,7 +347,7 @@ impl Core {
                 self.open()?;
                 self.role(&id)?["also"] = json!(also);
             }
-            Command::Pending {} | Command::ShowMain {} => {}
+            Command::Pending {} | Command::ShowMain { .. } => {}
         }
         Ok(Value::Null)
     }
@@ -539,7 +550,11 @@ impl Window {
     }
 
     fn key(&self, key: Key) {
-        let text = SharedString::from(key);
+        self.key_text(SharedString::from(key).as_str());
+    }
+
+    fn key_text(&self, text: &str) {
+        let text = SharedString::from(text);
         self.ui
             .window()
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
@@ -1008,15 +1023,174 @@ fn a_secret_without_a_value_says_so_in_the_list() {
     assert!(w.text().contains("Enter value again"));
 }
 
+/// A request for access: `more` over one for reading.
+fn wants(w: &Window, service: &str, more: Value) -> u64 {
+    // Tall enough for the whole form.
+    w.ui.window().set_size(LogicalSize::new(980.0, 1400.0));
+    let mut q = json!({"kind": "access", "service": service, "reason": "r", "url": null,
+        "needs": "read"});
+    for (k, v) in more.as_object().unwrap() {
+        q[k] = v.clone();
+    }
+    w.change(|c| {
+        c.ask("access");
+        let asked = c.pending.last_mut().unwrap();
+        for (k, v) in q.as_object().unwrap() {
+            asked[k] = v.clone();
+        }
+    });
+    w.core.borrow().pending.last().unwrap()["id"]
+        .as_u64()
+        .unwrap()
+}
+
+fn open_for(w: &Window, id: u64) {
+    with(move |app, _| app.open_for(Some(id)));
+    w.emit();
+}
+
+/// Where typing goes: the field that has the value `x` after an `x`.
+fn typed_into(w: &Window, field: &str) -> bool {
+    w.key_text("x");
+    w.value(field).contains('x')
+}
+
 #[test]
-fn the_service_is_guessed_and_the_agents_address_is_not_filled_in() {
+fn the_form_of_a_known_service_needs_only_the_value() {
     let w = start(Core::new("filled"));
-    w.change(|c| c.ask("access"));
+    let id = wants(
+        &w,
+        "Stripe (test)",
+        json!({"name": "payments", "auth": "query"}),
+    );
+    open_for(&w, id);
+    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.value("Name"), "stripe");
+    assert_eq!(w.value("Project"), "shop");
+    assert_eq!(w.value("API address"), "https://api.stripe.com");
+    assert_eq!(w.value("What it is for"), "");
+    let text = w.text();
+    assert!(text.contains("Access for shop/builder"), "{text}");
+    assert!(text.contains("The role of claude-code 3.1.0."), "{text}");
+    assert!(!text.contains("Use this address"));
+    assert!(typed_into(&w, "Secret value"));
+    w.press("Save");
+    assert_eq!(w.panel(), "");
+    let core = w.core.borrow();
+    let secret = core.secrets.last().unwrap();
+    // Our own list says how it is sent, not the agent.
+    assert_eq!(secret["send"], json!({"type": "bearer"}));
+    assert_eq!(secret["form"], true);
+    assert_eq!(secret["project"], "shop");
+    assert_eq!(
+        core.roles[0]["grants"]["stripe"],
+        json!({"read": "ask", "write": "off"})
+    );
+    assert!(core.pending.is_empty());
+    drop(core);
+    assert!(!w.text().contains("asks for access"));
+}
+
+#[test]
+fn an_unknown_service_takes_what_the_agent_says_but_not_the_address() {
+    let w = start(Core::new("filled"));
+    let url = "https://api.acme.example/v1";
+    let id = wants(
+        &w,
+        "Acme",
+        json!({"url": url, "name": "github", "needs": "change", "auth": "header",
+            "auth_name": "x-acme-key"}),
+    );
     w.press("Add a secret");
+    assert_eq!(w.value("Name"), "github-2");
+    assert_eq!(w.value("API address"), "");
+    assert_eq!(w.value("Header name"), "x-acme-key");
+    assert!(!w.text().contains("not the address agentkeys knows"));
+    assert!(!typed_into(&w, "Secret value"));
+    w.press("Use this address");
+    assert_eq!(w.value("API address"), url);
+    w.type_into("Secret value", "k");
+    w.press("Save");
+    let core = w.core.borrow();
+    assert_eq!(
+        core.secrets.last().unwrap()["send"],
+        json!({"type": "header", "name": "x-acme-key", "prefix": null})
+    );
+    assert_eq!(
+        core.roles[0]["grants"]["github-2"],
+        json!({"read": "ask", "write": "ask"})
+    );
+    assert!(core.pending.iter().all(|q| q["id"] != id));
+}
+
+#[test]
+fn another_host_than_the_known_one_is_said_and_not_offered() {
+    let w = start(Core::new("filled"));
+    let id = wants(
+        &w,
+        "Vercel",
+        json!({"url": "https://api.vercel.example.net"}),
+    );
+    open_for(&w, id);
     assert_eq!(w.value("API address"), "https://api.vercel.com");
-    assert_eq!(w.value("Name"), "vercel");
+    let text = w.text();
     // Shown to be checked.
-    assert!(w.text().contains("https://api.vercel.example.net"));
+    assert!(text.contains("https://api.vercel.example.net"), "{text}");
+    assert!(text.contains("This is not the address agentkeys knows for Vercel."));
+    assert!(w.all("Use this address").is_empty());
+    // Also when the person looks for another service.
+    w.choose("Service", -16);
+    assert!(w.all("Use this address").is_empty());
+}
+
+#[test]
+fn a_secret_for_a_request_must_give_access() {
+    let w = start(Core::new("filled"));
+    let id = wants(&w, "Stripe", json!({}));
+    open_for(&w, id);
+    w.type_into("Secret value", "k");
+    w.choose("Access: read", -1);
+    w.press("Save");
+    assert!(w.text().contains("Let the role read or change with it"));
+    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.core.borrow().secrets.len(), 3);
+    w.choose("Access: change", 2);
+    w.press("Save");
+    assert_eq!(
+        w.core.borrow().roles[0]["grants"]["stripe"],
+        json!({"read": "off", "write": "allow"})
+    );
+}
+
+#[test]
+fn a_form_asked_for_while_locked_opens_after_unlocking() {
+    let w = start(Core::new("locked"));
+    let id = wants(&w, "Stripe", json!({}));
+    open_for(&w, id);
+    assert_eq!(w.panel(), "");
+    w.unlock(PASSWORD);
+    assert_eq!(w.panel(), "secret");
+    assert_eq!(w.value("Name"), "stripe");
+}
+
+#[test]
+fn an_open_panel_is_not_touched_and_done_is_no_refusal() {
+    let w = start(Core::new("filled"));
+    w.press("github");
+    w.type_into("Secret value", "typed");
+    let id = wants(&w, "Stripe", json!({}));
+    open_for(&w, id);
+    assert_eq!(w.value("Name"), "github");
+    assert_eq!(w.value("Secret value"), "typed");
+    // Nor is it opened later.
+    w.press("Close");
+    w.emit();
+    assert_eq!(w.panel(), "");
+    w.press("Done");
+    assert_eq!(w.core.borrow().answered, [(id, Answer::Once)]);
+    // The button of the header opens a form that answers nothing.
+    w.press("Add secret");
+    assert!(!w.text().contains("Access for"));
 }
 
 #[test]

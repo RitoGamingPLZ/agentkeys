@@ -276,6 +276,41 @@ fn parse_headers(text: &str) -> Result<BTreeMap<String, String>, &'static str> {
     Ok(headers)
 }
 
+/// What may be done with an address an agent gave.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Offered {
+    /// The person may take it over with a click.
+    Use,
+    /// It is not where this known service is.
+    Foreign(&'static str),
+    /// Cut short or not plain to read: to be typed, if it is right.
+    Unclear,
+}
+
+pub fn offered_address(url: &str, known: Option<&Service>) -> Offered {
+    let parsed = url::Url::parse(url).ok();
+    if let Some(service) = known {
+        let at = |u: &url::Url| (u.host_str().map(str::to_string), u.port());
+        let ours = url::Url::parse(service.address).ok();
+        if parsed.as_ref().map(at) != ours.as_ref().map(at) {
+            return Offered::Foreign(service.label);
+        }
+    }
+    // The broker cuts a longer one at 200 characters.
+    let plain = url.len() < 200 && url.chars().all(|c| c.is_ascii_graphic() && c != '\\');
+    let fits = parsed.is_some_and(|u| {
+        matches!(u.scheme(), "https" | "http")
+            && u.username().is_empty()
+            && u.password().is_none()
+            && u.query().is_none()
+            && u.fragment().is_none()
+    });
+    match plain && fits {
+        true => Offered::Use,
+        false => Offered::Unclear,
+    }
+}
+
 /// The known service an agent asked for by name, if any.
 pub fn guess_service(wanted: &str) -> Option<usize> {
     let wanted = wanted.to_lowercase();
@@ -785,6 +820,35 @@ mod tests {
         let secrets = [secret("github", None), secret("github-2", None)];
         assert_eq!(free_name(&secrets, "github"), "github-3");
         assert_eq!(free_name(&secrets, "neon"), "neon");
+    }
+
+    #[test]
+    fn an_address_of_an_agent_is_offered_only_where_it_can_be_trusted_to_be_read() {
+        let github = guess_service("GitHub").map(|i| &SERVICES[i]);
+        let ours = |url| offered_address(url, github);
+        assert_eq!(ours("https://api.github.com/repos"), Offered::Use);
+        for url in [
+            "https://api.github.com.evil.example",
+            "https://api.github.com@evil.example",
+            "https://api.github.com:8443",
+            "api.github.com",
+        ] {
+            assert_eq!(ours(url), Offered::Foreign("GitHub"), "{url}");
+        }
+        let any = |url| offered_address(url, None);
+        assert_eq!(any("https://api.acme.example/v1"), Offered::Use);
+        let cut = format!("https://api.acme.example/{}", "a".repeat(175));
+        for url in [
+            cut.as_str(),
+            "https://\u{202E}acme.example",
+            "https://аpi.example",
+            "https://a@acme.example",
+            "https://acme.example?k=1",
+            "file:///etc/passwd",
+            "acme",
+        ] {
+            assert_eq!(any(url), Offered::Unclear, "{url}");
+        }
     }
 
     #[test]

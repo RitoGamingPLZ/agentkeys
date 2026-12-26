@@ -79,6 +79,17 @@ export global SecretForm {
     // Set when an agent asks for it.
     in property <string> wanted;
     in property <string> wanted-address;
+    // The known service the agent's address does not belong to, if so.
+    in property <string> foreign;
+    in property <bool> use-address;
+    callback use-wanted-address;
+    // Opened for a request, with the address known: start at the value.
+    in property <bool> focus-value;
+    // What the role that asks gets with it; no, ask me or yes.
+    in property <string> access-role;
+    in property <string> access-client;
+    in-out property <int> access-read;
+    in-out property <int> access-write;
     in property <[string]> services;
     in-out property <int> service;
     in-out property <string> name;

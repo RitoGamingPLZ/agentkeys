@@ -248,48 +248,6 @@ async fn only_local_programs_with_a_token_get_in() {
 }
 
 #[tokio::test]
-async fn an_agent_asks_for_access_instead_of_a_key() {
-    let w = world().await;
-    let token = w
-        .broker
-        .add_role("shop", "builder", BTreeMap::new())
-        .unwrap();
-    let agent = Agent::connect(&w, &token).await;
-    let ask = json!({ "service": "Stripe", "reason": "create a test\ncharge" });
-    for _ in 0..2 {
-        let r = agent.tool("request_access", ask.clone()).await;
-        assert_eq!(r["result"]["structuredContent"]["status"], "asked", "{r}");
-    }
-    assert_eq!(
-        w.broker.approvals.list().len(),
-        1,
-        "asked twice, shown once"
-    );
-    let (id, kind) = question(&w).await;
-    let PendingKind::Access {
-        service, reason, ..
-    } = kind
-    else {
-        panic!("{kind:?}")
-    };
-    assert_eq!(
-        (service.as_str(), reason.as_str()),
-        ("Stripe", "create a test charge")
-    );
-
-    // Answering it grants nothing by itself; saving a grant does.
-    assert!(w.broker.approvals.answer(id, Answer::Once));
-    assert!(agent.presets().await.is_empty());
-    w.broker
-        .set_grants(
-            "shop/builder",
-            grants(&[("github", Level::Allow, Level::Off)]),
-        )
-        .unwrap();
-    assert_eq!(agent.presets().await.len(), 1);
-}
-
-#[tokio::test]
 async fn a_call_the_agent_gave_up_on_cannot_be_approved() {
     let w = world().await;
     let token = w

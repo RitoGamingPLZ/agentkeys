@@ -43,7 +43,7 @@ fn file_name(program: Program) -> &'static str {
 }
 
 pub enum Message {
-    Open(Window, bool),
+    Open(Window, bool, Option<u64>),
     Close(Window),
     Changed,
     /// A program ended: which, which start of it, and whether it failed.
@@ -60,7 +60,11 @@ impl Ui {
     }
 
     pub fn open(&self, window: Window, focus: bool) {
-        let _ = self.0.send(Message::Open(window, focus));
+        let _ = self.0.send(Message::Open(window, focus, None));
+    }
+
+    pub fn open_main(&self, focus: bool, question: Option<u64>) {
+        let _ = self.0.send(Message::Open(Window::Main, focus, question));
     }
 
     pub fn close(&self, window: Window) {
@@ -137,7 +141,7 @@ pub fn supervise(core: Arc<Core>, (send, messages): (Sender<Message>, Receiver<M
                 Some(at) => messages.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
             match message {
-                Ok(Message::Open(window, focus)) => {
+                Ok(Message::Open(window, focus, question)) => {
                     let program = program(window);
                     let slot = &mut slots[program as usize];
                     if window == Window::Ask {
@@ -164,7 +168,11 @@ pub fn supervise(core: Arc<Core>, (send, messages): (Sender<Message>, Receiver<M
                         if focus {
                             running.proc.allow_foreground();
                         }
-                        running.event(Event::Open { window, focus });
+                        running.event(Event::Open {
+                            window,
+                            focus,
+                            question,
+                        });
                     }
                 }
                 Ok(Message::Close(window)) => {

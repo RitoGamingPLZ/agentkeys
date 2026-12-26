@@ -8,3 +8,4 @@ mod roles;
 mod settings;
 mod terminal;
 mod vault;
+mod wanted;

@@ -73,9 +73,21 @@ def question(kind="call", qid=1, **changes):
             "role-hostile": {"client": "[a](http://x) \u202eevil", "reason": "**bold** <b>x</b>\u200b\nAllowed by you\x1b[31m"},
         }
         return {**role, **more[kind], **changes}
-    if kind == "access":
-        return dict(base, kind="access", service="Vercel", reason="I need to read the build logs of the last deploy.",
-                    url="https://api.vercel.example.net", **changes)
+    if kind.startswith("access"):
+        access = dict(
+            base, kind="access", service="Vercel", reason="I need to read the build logs of the last deploy.",
+            url="https://api.vercel.example.net", name=None, needs="read", auth=None, auth_name=None,
+        )
+        more = {
+            # Another address than the one agentkeys knows.
+            "access": {},
+            "access-known": {"service": "Stripe (test mode)", "url": "https://api.stripe.com", "needs": "change",
+                             "reason": "I need to create a test charge."},
+            "access-unknown": {"service": "Acme Billing", "url": "https://api.acme.example/v1", "name": "acme-billing",
+                               "needs": "change", "auth": "header", "auth_name": "x-acme-key",
+                               "reason": "I need to list the open invoices."},
+        }
+        return {**access, **more[kind], **changes}
     return {**call, **kinds[kind], **changes}
 
 
@@ -228,6 +240,8 @@ def shots(program, out):
 
 # Where the buttons are in a call with a scope line of one line.
 DENY, WINDOW, ONCE = (58, 506), (268, 506), (389, 506)
+# The main button of an access request.
+ADD = (399, 530)
 
 
 def click(w, at):
@@ -364,6 +378,13 @@ def check(program):
             reached.append(said[1]["answer"])
         core.end()
     expect("Tab and Enter", reached, ["deny", "window", "once"])
+
+    core, w = show(program, [question("access", 5)])
+    forward(w)
+    time.sleep(0.5)
+    click(w, ADD)
+    expect("Add secret asks for the main window with the request", core.said(), ("show_main", {"question": 5}))
+    core.end()
 
     core, w = show(program, [question("unlock", 3)])
     focus_kept("unlock", w)

@@ -81,12 +81,22 @@ pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
             entry,
             value,
             is_new,
+            question,
+            grant,
         } => {
             let entry: SecretEntry = read(entry)?;
             let value = value
                 .filter(|v| !v.is_empty())
                 .map(|v| Secret::new(v.to_string()));
-            broker()?.save_secret(entry, value, is_new).map_err(say)?;
+            match (question, grant) {
+                (None, None) => broker()?.save_secret(entry, value, is_new),
+                (Some(question), Some(grant)) if is_new => {
+                    let value = value.ok_or("enter the secret's value")?;
+                    broker()?.add_requested_secret(question, entry, value, read(grant)?)
+                }
+                _ => return Err("wrong arguments".into()),
+            }
+            .map_err(say)?;
             out(())
         }
         Command::DeleteSecret { name } => out(broker()?.delete_secret(&name).map_err(say)?),
@@ -128,12 +138,12 @@ pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
             crate::start(core);
             out(())
         }
-        Command::ShowMain {} => {
+        Command::ShowMain { question } => {
             // The question window makes room; the question stays listed.
             if from == Program::Ask {
                 core.ui.close(Window::Ask);
             }
-            core.open_main(true);
+            core.open_main(true, question);
             out(())
         }
         // Set the first password. The vault is then open.

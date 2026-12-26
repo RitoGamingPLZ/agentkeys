@@ -174,11 +174,21 @@ jobs:
           powershell -NoProfile -Command "Start-Process -Wait -FilePath \"$(cygpath -w "$RUNNER_TEMP/old-setup.exe")\" -ArgumentList '/S'"
           test -f "$LOCALAPPDATA/agentkeys/agentkeys.exe"
           powershell -NoProfile -Command "Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' agentkeys upgrade-test"
-          python -m http.server 8765 --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
-          server=$!
-          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8765/SHA256SUMS
-          AGENTKEYS_DOWNLOAD_URL=http://127.0.0.1:8765 powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1
-          AGENTKEYS_DOWNLOAD_URL=http://127.0.0.1:8765 AGENTKEYS_INSTALL_DIR="$RUNNER_TEMP/cli-inst" powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1 -Cli
+          # The server once never came up here, and nothing said why: show its
+          # output and try another port.
+          for port in 8765 18765 28765; do
+            python -u -m http.server $port --bind 127.0.0.1 --directory dist >"$RUNNER_TEMP/files.log" 2>&1 &
+            server=$!
+            files=http://127.0.0.1:$port
+            curl -fsS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null $files/SHA256SUMS && break
+            echo "::warning::no file server on port $port"
+            cat "$RUNNER_TEMP/files.log"
+            kill $server || true
+            server=
+          done
+          test -n "$server"
+          AGENTKEYS_DOWNLOAD_URL=$files powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1
+          AGENTKEYS_DOWNLOAD_URL=$files AGENTKEYS_INSTALL_DIR="$RUNNER_TEMP/cli-inst" powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1 -Cli
           kill $server
           rm dist/SHA256SUMS
           powershell -NoProfile -ExecutionPolicy Bypass -File packaging/agentkeys/check-install.ps1 -Version "$VERSION"

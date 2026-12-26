@@ -67,7 +67,7 @@ def events():
 class MainCore(Core):
     """`scene`: new, locked, empty, filled, long or problem."""
 
-    def __init__(self, program, scene, args, outside=False, port=False, asks=()):
+    def __init__(self, program, scene, args, outside=False, port=False, asks=(), form=False):
         self.scene, self.outside, self.port = scene, outside, port
         self.vault = scene if scene in ("new", "locked") else "unlocked"
         empty = scene in ("new", "empty")
@@ -84,7 +84,8 @@ class MainCore(Core):
                                    "summary": f"GET https://{LONG}.example.com/{LONG}", "decision": "denied"})
         super().__init__(program, args, open_window=False)
         self.pending = [question(k, i + 1) for i, k in enumerate(asks)]
-        self.send({"event": "open", "window": "main", "focus": True})
+        # `form`: opened for the first question, as from the popup.
+        self.send({"event": "open", "window": "main", "focus": True, **({"question": 1} if form else {})})
 
     def overview(self):
         unlocked = self.vault == "unlocked"
@@ -178,6 +179,13 @@ SHOTS = {
     "21-hostile": ("filled", {"asks": ["hostile"]}, []),
     "22-role-question": ("filled", {"asks": ["role"]}, []),
     "23-long-role-question": ("long", {"asks": ["role-long"]}, []),
+    "25-wanted-known": ("filled", {"asks": ["access-known"], "form": True}, []),
+    "25b-wanted-known-end": ("filled", {"asks": ["access-known"], "form": True}, [("wheel", (700, 400))]),
+    "26-wanted-unknown": ("filled", {"asks": ["access-unknown"], "form": True}, []),
+    "26b-wanted-unknown-end": ("filled", {"asks": ["access-unknown"], "form": True}, [("wheel", (700, 400))]),
+    "27-wanted-foreign": ("filled", {"asks": ["access"], "form": True}, []),
+    "27b-wanted-foreign-end": ("filled", {"asks": ["access"], "form": True}, [("wheel", (700, 400))]),
+    "28-wanted-locked": ("locked", {"asks": ["access-known"], "form": True}, []),
     "24-long-role-panel-end": ("long", {}, [("click", NAV["roles"]), ("click", (248, 236)), ("wheel", (700, 400))]),
 }
 

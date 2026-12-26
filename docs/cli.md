@@ -112,6 +112,8 @@ it, and field names with `[` or `]` are refused.
 
 An agent can ask with `request_role` for another role of its project. `agentkeys-cli serve` shows the question: type `a` to allow it for that session, `always` to add it to the agent's default role (saved as `also` in the settings), or `d` to deny. A session's extra roles end with the session and when `serve` stops. Such a question is never asked in the agent's terminal.
 
+An agent asks with `request_access` for a secret it does not have. `serve` shows the service, the reason, what it needs and what it suggests (name, address, how the key is sent). It has no form: type `d` to refuse, or stop `serve`, add the secret with `secret add` and grant it with `role grant`. The agent's waiting call ends when `serve` stops.
+
 ## Locking with the desktop app
 
 Both the desktop app (`agentkeys`) and `agentkeys-cli serve` hold an exclusive file lock (`agentkeys.lock`) in the data folder. Mutating CLI commands refuse to run while the desktop app or `serve` holds that lock, so `agentkeys.toml` is never overwritten by two processes at once. Stop the tray app or `serve` first, edit via CLI, then restart.

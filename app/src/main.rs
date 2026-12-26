@@ -11,7 +11,6 @@ mod windows;
 
 use agentkeys_broker::keychain::AppKeychain;
 use agentkeys_broker::{Broker, VaultState, server};
-use agentkeys_channel::Window;
 use std::fs::{File, TryLockError};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
@@ -52,9 +51,10 @@ impl Core {
             .ok_or_else(|| "agentkeys could not open its data yet".to_string())
     }
 
-    /// Open the main window. `focus`: it may take the keyboard.
-    fn open_main(&self, focus: bool) {
-        self.ui.open(Window::Main, focus);
+    /// Open the main window. `focus`: it may take the keyboard. `question`:
+    /// the access request it is opened for.
+    fn open_main(&self, focus: bool, question: Option<u64>) {
+        self.ui.open_main(focus, question);
     }
 
     /// Asked for by a second start. It does not take the keyboard from a
@@ -63,7 +63,7 @@ impl Core {
         let asking = self
             .broker()
             .is_ok_and(|b| !b.approvals.popups().is_empty());
-        self.open_main(!asking);
+        self.open_main(!asking, None);
     }
 
     fn set_problem(&self, problem: Option<String>) {
@@ -107,7 +107,7 @@ impl Core {
 
     fn tray_action(&self, action: tray::Action) {
         match action {
-            tray::Action::Open => self.open_main(true),
+            tray::Action::Open => self.open_main(true, None),
             tray::Action::Lock => {
                 if let Ok(broker) = self.broker() {
                     broker.lock();
@@ -183,7 +183,7 @@ fn main() {
     let opening = core.clone();
     std::thread::spawn(move || start(&opening));
     if !hidden {
-        core.open_main(true);
+        core.open_main(true, None);
     }
     let actions = core.clone();
     tray::run(runtime.handle(), tray_state, move |action| {
