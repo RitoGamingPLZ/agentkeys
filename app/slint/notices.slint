@@ -1,0 +1,163 @@
+// The banners and the open questions above a page.
+
+import { Look, Focus, Icons, Icon, Button, Words, Small, Heading, Code, Noted, ReadBox } from "theme.slint";
+import { Ui } from "state.slint";
+import { Notice } from "types.slint";
+
+component Banner inherits Rectangle {
+    // "info", "warning" or "error".
+    in property <string> tone: "warning";
+    background: tone == "info" ? Look.info : tone == "warning" ? Look.warn-fill : Look.bad-soft;
+    border-color: tone == "info" ? Look.info-line : tone == "warning" ? Look.warn-line : Look.bad;
+    border-width: 1px;
+    border-radius: 4px;
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 10px;
+        Icon {
+            y: 11px;
+            commands: root.tone == "info" ? Icons.info : Icons.warn;
+            stroke: root.tone == "info" ? Look.accent : root.tone == "warning" ? Look.warn : Look.bad;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            alignment: start;
+            @children
+        }
+    }
+}
+
+component Question inherits Banner {
+    in property <Notice> n;
+    in property <length> room;
+    tone: "info";
+    ReadBox {
+        name: "scroll:" + n.key;
+        label: "Question from " + n.asker;
+        height: min(self.wanted, root.room);
+        seen: n.seen;
+        gated: true;
+        blocked: Ui.panel != "";
+        ask: Ui.look;
+        looked => { Ui.looked(n.key, self.tall, self.room, self.across, self.offset); }
+        Words { text: n.asker + " wants to use " + n.secret + ":"; }
+        Code { text: n.summary; label: "Request"; }
+        if !n.has-data: Small { text: "No data is sent with this call."; }
+        if n.has-data: Heading { text: "Data being sent"; }
+        // Above the data, where it is seen without scrolling.
+        if n.has-data && n.data-cut: Noted {
+            text: "Only the first part is shown here. All of it is sent.";
+            color: Look.warn;
+            commands: Icons.warn;
+        }
+        if n.has-data: Code { text: n.data; label: "Data being sent"; }
+    }
+    if n.in-terminal: Small { text: "You can also answer this in the agent's terminal."; }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: "Deny";
+            name: "deny:" + n.key;
+            enabled: !n.sent;
+            blocked: Ui.panel != "";
+            clicked => { Ui.notice(n.key, "deny"); }
+        }
+        Rectangle { }
+        if n.minutes > 0: Button {
+            text: "Allow for " + n.minutes + " min";
+            name: "window:" + n.key;
+            enabled: n.allow;
+            blocked: Ui.panel != "";
+            clicked => { Ui.notice(n.key, "window"); }
+        }
+        Button {
+            text: "Allow once";
+            name: "once:" + n.key;
+            primary: true;
+            enabled: n.allow;
+            blocked: Ui.panel != "";
+            clicked => { Ui.notice(n.key, "once"); }
+        }
+    }
+    if n.scope-line != "": Small { text: n.scope-line; horizontal-alignment: right; }
+    Small { text: n.countdown; }
+}
+
+component AgainList inherits Banner {
+    in property <Notice> n;
+    Words { text: "Connect your agents again."; font-weight: 600; }
+    Words { text: "The old tokens do not work any more."; }
+    for a in Ui.again: HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Words { text: a.done ? a.id + " (new token made)" : a.id; wrap: char-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Connect";
+                label: "Connect " + a.id;
+                name: "connect:" + a.id;
+                blocked: Ui.panel != "";
+                clicked => { Ui.notice(n.key, "connect:" + a.id); }
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        Button { text: "Close this list"; name: "close-list"; blocked: Ui.panel != ""; clicked => { Ui.notice(n.key, "close-list"); } }
+    }
+}
+
+component Buttons inherits HorizontalLayout {
+    alignment: start;
+    spacing: 8px;
+}
+
+export component Notices inherits VerticalLayout {
+    // The height a question's scrolled part may take.
+    in property <length> read-room;
+    spacing: 12px;
+    alignment: start;
+    for n in Ui.notices: VerticalLayout {
+        if n.kind == "failure": Banner {
+            tone: "error";
+            Words { text: n.text; }
+        }
+        if n.kind == "problem" || n.kind == "paused": Banner { Words { text: n.text; } }
+        if n.kind == "port": Banner {
+            Words { text: "Another program used agentkeys' address. If you did not expect this, make new tokens for your roles."; }
+            Buttons {
+                Button { text: "Make new tokens"; name: "new-tokens"; blocked: Ui.panel != ""; clicked => { Ui.notice(n.key, "new-tokens"); } }
+                Button { text: "Dismiss"; name: "dismiss"; blocked: Ui.panel != ""; clicked => { Ui.notice(n.key, "dismiss"); } }
+            }
+        }
+        if n.kind == "outside": Banner {
+            Words { text: "Your settings file was changed outside this app."; font-weight: 600; }
+            Words { text: "Agents get nothing until you decide. Look through Secrets and Roles: they show what the file says now. Accept only if you made the change."; }
+            Words { text: "If you accept, every agent must be connected again."; }
+            Buttons {
+                Button { text: "I made this change, accept it"; name: "accept"; blocked: Ui.panel != ""; clicked => { Ui.notice(n.key, "accept"); } }
+            }
+        }
+        if n.kind == "reconnect": AgainList { n: n; }
+        if n.kind == "call": Question { n: n; room: root.read-room; }
+        if n.kind == "access": Banner {
+            tone: "info";
+            Words { text: n.asker + " asks for access to " + n.secret + "."; }
+            Code { text: n.data; label: "The agent says why"; }
+            HorizontalLayout {
+                spacing: 8px;
+                Button { text: "Add a secret"; name: "want:" + n.key; blocked: Ui.panel != ""; clicked => { Ui.notice(n.key, "add"); } }
+                if n.has-role: Button { text: "Change this role"; name: "change:" + n.key; blocked: Ui.panel != ""; clicked => { Ui.notice(n.key, "change"); } }
+                Rectangle { }
+                Button { text: "Done"; name: "done:" + n.key; blocked: Ui.panel != ""; clicked => { Ui.notice(n.key, "done"); } }
+            }
+        }
+    }
+}

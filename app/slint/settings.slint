@@ -1,0 +1,91 @@
+import { CheckBox, Switch } from "std-widgets.slint";
+import { Look, Icons, Button, Words, Small } from "theme.slint";
+import { Card, Labelled, Field, Page, Choice } from "widgets.slint";
+import { Ui } from "state.slint";
+
+component Section inherits Card {
+    in property <string> title;
+    VerticalLayout {
+        padding: 16px;
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 8px;
+        Words { text: root.title; font-size: 18px; font-weight: 600; }
+        @children
+    }
+}
+
+component Left inherits HorizontalLayout {
+    alignment: start;
+}
+
+export component Settings inherits Page {
+    in property <bool> blocked: Ui.panel != "";
+    most-width: 680px;
+    Section {
+        title: "Lock";
+        Words { text: "Stay unlocked for"; font-weight: 600; }
+        Left {
+            spacing: 14px;
+            for c in [ { minutes: 60, text: "1 hour" }, { minutes: 480, text: "8 hours" }, { minutes: 1440, text: "24 hours" }, { minutes: 7200, text: "5 days" } ]: Choice {
+                text: c.text;
+                blocked: root.blocked;
+                checked: Ui.unlock-minutes == c.minutes;
+                clicked => { Ui.stay(c.minutes); }
+            }
+        }
+        Small { text: "Counted from when you unlock. Closing and starting agentkeys again locks it."; }
+        if Ui.until != "": Small { text: Ui.until + "."; }
+        Left {
+            Button { text: "Lock now"; icon: Icons.lock; blocked: root.blocked; clicked => { Ui.command("lock"); } }
+        }
+    }
+    Section {
+        title: "Password";
+        VerticalLayout {
+            max-width: 360px;
+            spacing: 10px;
+            function send() {
+                if !Ui.password-busy && Ui.change-password(current.text, next.text, again.text) {
+                    current.text = "";
+                    next.text = "";
+                    again.text = "";
+                }
+            }
+            Labelled {
+                text: "Current password";
+                current := Field { input-type: password; accessible-label: "Current password"; enabled: !root.blocked; accepted => { send(); } }
+            }
+            Labelled {
+                text: "New password";
+                hint: "At least 10 characters, not a common one";
+                next := Field { input-type: password; accessible-label: "New password"; enabled: !root.blocked; accepted => { send(); } }
+            }
+            Labelled {
+                text: "Type the new password again";
+                again := Field { input-type: password; accessible-label: "Type the new password again"; enabled: !root.blocked; accepted => { send(); } }
+            }
+            if Ui.password-message != "": Words { text: Ui.password-message; color: Ui.password-bad ? Look.bad : Look.good; }
+            Left { Button { text: "Change password"; enabled: !Ui.password-busy; blocked: root.blocked; clicked => { send(); } } }
+        }
+    }
+    Section {
+        title: "Start";
+        Left {
+            auto := CheckBox {
+                text: "Start agentkeys when I log in";
+                checked: Ui.autostart;
+                enabled: !root.blocked;
+                toggled => { Ui.set-autostart(self.checked); }
+            }
+        }
+        Small { text: "Agents can use your secrets only while agentkeys runs. Closing the window keeps it running in the tray."; }
+    }
+    Section {
+        title: "Where things are";
+        Words { text: "Secret values: encrypted, in this computer's credential store, under the name agentkeys."; }
+        Words { text: "Roles and activity: " + Ui.folder; wrap: char-wrap; }
+        Words { text: "Agents connect to: " + Ui.address; }
+        Small { text: Ui.version; }
+    }
+}

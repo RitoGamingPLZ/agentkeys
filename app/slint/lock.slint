@@ -1,0 +1,178 @@
+// First start, locked, reset and "cannot start".
+
+import { CheckBox } from "std-widgets.slint";
+import { Look, Mark, Button, Link, Words, Small } from "theme.slint";
+import { Card, Labelled, Field, Page } from "widgets.slint";
+import { Ui } from "state.slint";
+
+component Title inherits Words {
+    font-size: 20px;
+    font-weight: 600;
+    horizontal-alignment: center;
+}
+
+component Centered inherits Words {
+    horizontal-alignment: center;
+}
+
+component Waiting inherits Rectangle {
+    background: Look.info;
+    border-color: Look.info-line;
+    border-width: 1px;
+    border-radius: 4px;
+    VerticalLayout {
+        padding: 6px;
+        Centered { text: Ui.waiting; accessible-role: text; }
+    }
+}
+
+component Error inherits Words {
+    color: Look.bad;
+}
+
+component CreateForm inherits VerticalLayout {
+    spacing: 12px;
+    function send() {
+        if !Ui.lock-busy && Ui.create(first.text, second.text) {
+            first.text = "";
+            second.text = "";
+        }
+        first.focus();
+    }
+    Small { text: "It protects your keys on this computer. Nobody can recover it, so keep it safe."; horizontal-alignment: center; }
+    Labelled {
+        text: "Password";
+        hint: "At least 10 characters, not a common one";
+        first := Field {
+            first: true;
+            input-type: password;
+            accessible-label: "Password";
+            accepted => { root.send(); }
+        }
+    }
+    Labelled {
+        text: "Type it again";
+        second := Field {
+            input-type: password;
+            accessible-label: "Type it again";
+            accepted => { root.send(); }
+        }
+    }
+    if Ui.lock-error != "": Error { text: Ui.lock-error; }
+    Button {
+        text: Ui.lock-busy ? "Creating..." : "Create password";
+        primary: true;
+        enabled: !Ui.lock-busy;
+        horizontal-stretch: 1;
+        clicked => { root.send(); }
+    }
+}
+
+component UnlockForm inherits VerticalLayout {
+    spacing: 12px;
+    property <string> error: Ui.lock-error;
+    changed error => { if self.error != "" { entry.focus(); } }
+    function send() {
+        if Ui.lock-busy || entry.text == "" { return; }
+        Ui.unlock(entry.text);
+        entry.text = "";
+        entry.focus();
+    }
+    Small { text: "Agents cannot use any key until you unlock."; horizontal-alignment: center; }
+    if Ui.waiting != "": Waiting { }
+    Labelled {
+        text: "Password";
+        entry := Field {
+            first: true;
+            input-type: password;
+            accessible-label: "Password";
+            accepted => { root.send(); }
+        }
+    }
+    if Ui.lock-error != "": Error { text: Ui.lock-error; }
+    Button {
+        text: Ui.lock-busy ? "Unlocking..." : "Unlock";
+        primary: true;
+        enabled: !Ui.lock-busy;
+        horizontal-stretch: 1;
+        clicked => { root.send(); }
+    }
+    HorizontalLayout {
+        alignment: center;
+        Link { text: "Forgot password?"; clicked => { Ui.screen = "reset1"; } }
+    }
+}
+
+component ResetFirst inherits VerticalLayout {
+    spacing: 10px;
+    Centered { text: "Your password cannot be recovered. The only way back in is to reset."; }
+    Centered { text: "A reset deletes all stored key values."; font-weight: 600; }
+    Centered { text: "Names, addresses and roles stay. You must enter each key again, and connect your agents again: their old tokens stop working."; }
+    HorizontalLayout {
+        padding-top: 10px;
+        back := Button { text: "Back"; clicked => { Ui.screen = "locked"; } }
+        Rectangle { }
+        Button { text: "Continue"; clicked => { Ui.screen = "reset2"; } }
+    }
+    init => { back.grab(); }
+}
+
+component ResetSecond inherits VerticalLayout {
+    spacing: 10px;
+    Centered { text: "This cannot be undone."; }
+    sure := CheckBox { text: "I understand that all stored key values\nare deleted"; }
+    if Ui.lock-error != "": Error { text: Ui.lock-error; }
+    HorizontalLayout {
+        padding-top: 10px;
+        back := Button { text: "Cancel"; clicked => { Ui.screen = "locked"; } }
+        Rectangle { }
+        Button {
+            text: "Delete and reset";
+            destroy: true;
+            enabled: sure.checked && !Ui.lock-busy;
+            clicked => { Ui.reset(); }
+        }
+    }
+    init => { back.grab(); }
+}
+
+export component LockScreen inherits Rectangle {
+    background: Look.nav;
+    Page {
+        pad: 24px;
+        Rectangle {
+            // Never less than the window, so that the card sits in the middle.
+            min-height: max(card.preferred-height, root.height - 48px);
+            card := Card {
+                width: min(360px, parent.width);
+                height: self.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 6px;
+                drop-shadow-color: #0003;
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 12px;
+                    HorizontalLayout { alignment: center; Mark { size: 56px; } }
+                    Title {
+                        text: Ui.screen == "new" ? "Create your password"
+                            : Ui.screen == "locked" ? "agentkeys is locked"
+                            : Ui.screen == "reset1" ? "Reset agentkeys"
+                            : Ui.screen == "reset2" ? "Delete all stored values?"
+                            : "agentkeys cannot start";
+                    }
+                    if Ui.screen == "new": CreateForm { }
+                    if Ui.screen == "locked": UnlockForm { }
+                    if Ui.screen == "reset1": ResetFirst { }
+                    if Ui.screen == "reset2": ResetSecond { }
+                    if Ui.screen == "problem": VerticalLayout {
+                        spacing: 12px;
+                        Centered { text: Ui.problem; }
+                        Button { text: "Try again"; primary: true; horizontal-stretch: 1; clicked => { Ui.retry(); } }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,209 @@
+// The three lists. They draw only the rows on screen.
+
+import { ListView } from "std-widgets.slint";
+import { Look, Focus, Link, Words, Small, Press } from "theme.slint";
+import { Card } from "widgets.slint";
+import { Ui } from "state.slint";
+import { SecretRow, RoleRow, EventRow } from "types.slint";
+
+component Cell inherits Text {
+    color: Look.ink;
+    overflow: elide;
+    min-width: 0px;
+    vertical-alignment: top;
+}
+
+component Head inherits Cell {
+    color: Look.dim;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+component Tag inherits Rectangle {
+    in property <string> text;
+    background: Look.warn-fill;
+    border-color: Look.warn-line;
+    border-width: 1px;
+    border-radius: 4px;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text { text: root.text; color: Look.warn; font-size: 11px; }
+    }
+}
+
+
+export component SecretList inherits Card {
+    in property <length> wide: self.width - 24px;
+    VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            padding: 8px;
+            padding-left: 12px;
+            Head { width: root.wide * 29%; text: "Name"; }
+            Head { width: root.wide * 17%; text: "Scope"; }
+            Head { width: root.wide * 30%; text: "Address"; }
+            Head { width: root.wide * 24%; text: "Used by"; }
+        }
+        Rectangle { height: 1px; background: Look.line; }
+        list := ListView {
+            accessible-label: "Secrets";
+            for row[i] in Ui.secrets: Rectangle {
+                width: list.visible-width;
+                height: row.no-value || row.always-ask || row.description != "" ? 54px : 37px;
+                background: touch.has-hover ? Look.hover : Focus.has == "secret:" + row.name ? Look.selected : transparent;
+                touch := TouchArea {
+                    enabled: Ui.panel == "";
+                    mouse-cursor: pointer;
+                    clicked => { Ui.open("secret", row.name); }
+                }
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    VerticalLayout {
+                        width: root.wide * 29%;
+                        alignment: start;
+                        spacing: 2px;
+                        Link {
+                            text: row.name;
+                            name: "secret:" + row.name;
+                            bold: true;
+                            blocked: Ui.panel != "";
+                            clicked => { Ui.open("secret", row.name); }
+                            other-key(k) => {
+                                if k != Key.UpArrow && k != Key.DownArrow { return false; }
+                                let next = i + (k == Key.UpArrow ? -1 : 1);
+                                if next >= 0 && next < Ui.secrets.length {
+                                    list.ensure-row-visible(next, ScrollBehavior.instant);
+                                    Focus.want = "secret:" + Ui.secrets[next].name;
+                                }
+                                return true;
+                            }
+                        }
+                        if row.no-value || row.always-ask || row.description != "": HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            if row.no-value: Tag { text: "Enter value again"; }
+                            if row.always-ask: Tag { text: "Always asks"; }
+                            Small { text: row.description; wrap: no-wrap; overflow: elide; horizontal-stretch: 1; }
+                        }
+                    }
+                    Cell { width: root.wide * 17%; text: row.scope; }
+                    Cell { width: root.wide * 30%; text: row.address; }
+                    Cell { width: root.wide * 24%; text: row.used-by; }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
+            }
+        }
+    }
+}
+
+export component RoleList inherits Card {
+    in property <length> wide: self.width - 24px;
+    VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            padding: 8px;
+            padding-left: 12px;
+            Head { width: root.wide * 22%; text: "Name"; }
+            Head { width: root.wide * 20%; text: "Project"; }
+            Head { width: root.wide * 58% - 130px; text: "Access"; }
+            Head { width: 130px; text: "Terminal answers"; }
+        }
+        Rectangle { height: 1px; background: Look.line; }
+        list := ListView {
+            accessible-label: "Roles";
+            for row[i] in Ui.roles: Rectangle {
+                width: list.visible-width;
+                height: 37px;
+                background: touch.has-hover ? Look.hover : Focus.has == "role:" + row.id ? Look.selected : transparent;
+                touch := TouchArea {
+                    enabled: Ui.panel == "";
+                    mouse-cursor: pointer;
+                    clicked => { Ui.open("role", row.id); }
+                }
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    VerticalLayout {
+                        width: root.wide * 22%;
+                        alignment: start;
+                        Link {
+                            text: row.name;
+                            label: row.id;
+                            name: "role:" + row.id;
+                            bold: true;
+                            blocked: Ui.panel != "";
+                            clicked => { Ui.open("role", row.id); }
+                            other-key(k) => {
+                                if k != Key.UpArrow && k != Key.DownArrow { return false; }
+                                let next = i + (k == Key.UpArrow ? -1 : 1);
+                                if next >= 0 && next < Ui.roles.length {
+                                    list.ensure-row-visible(next, ScrollBehavior.instant);
+                                    Focus.want = "role:" + Ui.roles[next].id;
+                                }
+                                return true;
+                            }
+                        }
+                    }
+                    Cell { width: root.wide * 20%; text: row.project; }
+                    Cell { width: root.wide * 58% - 130px; text: row.access; }
+                    Cell { width: 130px; text: row.terminal ? "On" : "Off"; }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
+            }
+        }
+    }
+}
+
+// At most three lines.
+component Clamp inherits Text {
+    color: Look.ink;
+    wrap: word-wrap;
+    overflow: elide;
+    min-width: 0px;
+    max-height: 56px;
+    vertical-alignment: top;
+}
+
+export component EventList inherits Card {
+    in property <length> wide: self.width - 24px;
+    property <length> time: 112px;
+    property <length> decided: 138px;
+    property <length> rest: wide - time - decided;
+    VerticalLayout {
+        padding: 1px;
+        HorizontalLayout {
+            padding: 8px;
+            spacing: 8px;
+            Head { width: root.time - 8px; text: "Time"; }
+            Head { width: root.rest * 30% - 8px; text: "Role"; }
+            Head { width: root.rest * 20% - 8px; text: "Secret"; }
+            Head { width: root.rest * 50% - 8px; text: "Call"; }
+            Head { width: root.decided; text: "Decision"; }
+        }
+        Rectangle { height: 1px; background: Look.line; }
+        list := ListView {
+            accessible-label: "Activity";
+            for row in Ui.events: Rectangle {
+                width: list.visible-width;
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+                    Clamp { width: root.time - 8px; text: row.time; }
+                    VerticalLayout {
+                        width: root.rest * 30% - 8px;
+                        alignment: start;
+                        Clamp { text: row.role; wrap: char-wrap; }
+                        Small { text: row.client; wrap: no-wrap; overflow: elide; }
+                    }
+                    Clamp { width: root.rest * 20% - 8px; text: row.secret; wrap: char-wrap; }
+                    Clamp { width: root.rest * 50% - 8px; text: row.call; wrap: char-wrap; }
+                    Clamp { width: root.decided; text: row.decision; }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
+            }
+        }
+    }
+}

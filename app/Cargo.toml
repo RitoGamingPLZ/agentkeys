@@ -10,7 +10,7 @@ description = "Which agent may use which secret: a tray app for one person's API
 # programs and must link no web view (packaging/agentkeys/linked.py).
 default-run = "agentkeys"
 
-# A workspace of its own: the CLI and the broker build without a web view.
+# A workspace of its own: the CLI and the broker build without the screens.
 [workspace]
 
 [lib]
@@ -31,7 +31,6 @@ path = "src/ask/main.rs"
 
 [build-dependencies]
 slint-build = "1.19"
-tauri-build = { version = "2", features = [] }
 
 [dependencies]
 agentkeys-broker = { path = "../broker" }
@@ -43,15 +42,9 @@ png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
-tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time", "io-util"] }
 tracing = "0.1"
 zeroize = { version = "1", features = ["serde"] }
-
-[features]
-default = ["custom-protocol"]
-# Serve the built-in screens, not a development server.
-custom-protocol = ["tauri/custom-protocol"]
 
 [profile.release]
 strip = true
@@ -97,3 +90,7 @@ windows-sys = { version = "0.61", features = [
 # The question window (`src/ask/`) on X11.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb"] }
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+i-slint-core = { version = "=1.19.1", default-features = false, features = ["std"] }

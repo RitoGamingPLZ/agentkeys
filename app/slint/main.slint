@@ -1,0 +1,198 @@
+// The main window: secrets, roles, activity and settings. Everything an agent
+// wrote goes into plain `text` properties only: never StyledText or markup.
+
+import { LineEdit, Palette } from "std-widgets.slint";
+import { Look, Focus, Icons, Icon, Mark, Press, Ring, Button, Words, Small } from "theme.slint";
+import { Card, Page } from "widgets.slint";
+import { LockScreen } from "lock.slint";
+import { Notices } from "notices.slint";
+import { SecretList, RoleList, EventList } from "lists.slint";
+import { Settings } from "settings.slint";
+import { Panel } from "panels.slint";
+import { Ui, SecretForm, RoleForm, ConnectForm } from "state.slint";
+export { Ui, SecretForm, RoleForm, ConnectForm, Look, Focus }
+
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> page;
+    property <bool> current: Ui.tab == page;
+    height: 36px;
+    border-radius: 4px;
+    background: current ? Look.surface : touch.has-hover ? Look.hover : transparent;
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: current;
+    accessible-action-default => { if Ui.panel == "" { Ui.show-tab(root.page); } }
+    if current: Rectangle {
+        x: 0px;
+        width: 3px;
+        height: parent.height - 18px;
+        y: 9px;
+        border-radius: 2px;
+        background: Look.accent;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 12px;
+        alignment: start;
+        Icon {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            commands: root.icon;
+            stroke: root.current ? Look.accent : Look.ink;
+        }
+        Text {
+            text: root.text;
+            color: Look.ink;
+            vertical-alignment: center;
+            font-weight: root.current ? 600 : 400;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea { enabled: Ui.panel == ""; clicked => { Ui.show-tab(root.page); } }
+    scope := Press {
+        name: "tab:" + root.page;
+        enabled: Ui.panel == "";
+        pressed-by-key => { Ui.show-tab(root.page); }
+    }
+    if scope.has-focus: Ring { }
+}
+
+component Shell inherits HorizontalLayout {
+    in property <length> window-height;
+    property <bool> narrow: self.width < 800px;
+    property <bool> blocked: Ui.panel != "";
+    Rectangle {
+        width: root.narrow ? 156px : 188px;
+        background: Look.nav;
+        VerticalLayout {
+            padding: 6px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 2px;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-bottom: 12px;
+                spacing: 10px;
+                alignment: start;
+                Mark { }
+                Text { text: "agentkeys"; color: Look.ink; font-weight: 600; font-size: 15px; vertical-alignment: center; }
+            }
+            NavItem { text: "Secrets"; icon: Icons.key; page: "secrets"; }
+            NavItem { text: "Roles"; icon: Icons.people; page: "roles"; }
+            NavItem { text: "Activity"; icon: Icons.activity; page: "activity"; }
+            NavItem { text: "Settings"; icon: Icons.settings; page: "settings"; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                Small { text: Ui.until; font-size: 12px; }
+            }
+        }
+    }
+    Rectangle { width: 1px; background: Look.line; }
+    body := VerticalLayout {
+        property <length> pad: root.narrow ? 16px : 24px;
+        horizontal-stretch: 1;
+        padding-left: pad;
+        padding-right: pad;
+        padding-top: 18px;
+        spacing: 10px;
+        VerticalLayout {
+            spacing: 4px;
+            Words {
+                text: Ui.tab == "secrets" ? "Secrets" : Ui.tab == "roles" ? "Roles" : Ui.tab == "activity" ? "Activity" : "Settings";
+                font-size: 24px;
+                font-weight: 600;
+            }
+            Small {
+                text: Ui.tab == "secrets" ? "The keys your agents may use. An agent never sees a value."
+                    : Ui.tab == "roles" ? "One role for each agent job in a project. An agent gets only what its role allows."
+                    : Ui.tab == "activity" ? "The last 200 calls. Values, search terms and sent data are never recorded."
+                    : "Locking, your password and where things are.";
+            }
+        }
+        HorizontalLayout {
+            spacing: 2px;
+            if Ui.tab == "secrets": Button { text: "Add secret"; name: "cmd:add"; icon: Icons.plus; subtle: true; blocked: root.blocked; clicked => { Ui.command("add"); } }
+            if Ui.tab == "roles": Button { text: "Add role"; name: "cmd:add"; icon: Icons.plus; subtle: true; blocked: root.blocked; clicked => { Ui.command("add"); } }
+            if Ui.tab != "settings": Button { text: "Refresh"; icon: Icons.refresh; subtle: true; blocked: root.blocked; clicked => { Ui.command("refresh"); } }
+            Button { text: Ui.paused ? "Resume agents" : "Pause agents"; icon: Ui.paused ? Icons.play : Icons.pause; subtle: true; blocked: root.blocked; clicked => { Ui.command("pause"); } }
+            Button { text: "Lock now"; icon: Icons.lock; subtle: true; blocked: root.blocked; clicked => { Ui.command("lock"); } }
+            Rectangle { horizontal-stretch: 1; }
+            if Ui.tab == "secrets" || Ui.tab == "roles": LineEdit {
+                width: root.narrow ? 150px : 210px;
+                text <=> Ui.search;
+                enabled: !root.blocked;
+                placeholder-text: Ui.tab == "secrets" ? "Search secrets" : "Search roles";
+                accessible-label: self.placeholder-text;
+                edited => { Ui.searched(); }
+            }
+        }
+        Rectangle { height: 1px; background: Look.line; }
+        // Questions and banners: they scroll when they need more than the
+        // rest of the window.
+        if Ui.notices.length > 0: Page {
+            property <length> most: Ui.tab == "settings" ? root.window-height * 40% : root.window-height - 250px;
+            height: min(notices.preferred-height, most);
+            notices := Notices {
+                // A whole question, its answers too, fits without scrolling
+                // the page.
+                read-room: max(100px, min(root.window-height * 45%, parent.most - 130px));
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 0px;
+            if Ui.tab == "settings": Settings { }
+            if Ui.tab != "settings": VerticalLayout {
+                padding-bottom: 16px;
+                alignment: start;
+                if Ui.empty-title != "": Card {
+                    VerticalLayout {
+                        padding: 32px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        spacing: 8px;
+                        Words { text: Ui.empty-title; font-size: 18px; font-weight: 600; horizontal-alignment: center; }
+                        Small { text: Ui.empty-text; horizontal-alignment: center; }
+                    }
+                }
+                if Ui.tab == "secrets" && Ui.empty-title == "": SecretList { height: min(Ui.list-height, parent.height - 16px); }
+                if Ui.tab == "roles" && Ui.empty-title == "": RoleList { height: min(Ui.list-height, parent.height - 16px); }
+                if Ui.tab == "activity" && Ui.empty-title == "": EventList { height: parent.height - 16px; }
+            }
+        }
+    }
+}
+
+export component Main inherits Window {
+    title: "agentkeys";
+    icon: @image-url("../icons/128x128.png");
+    min-width: 720px;
+    min-height: 480px;
+    preferred-width: 980px;
+    preferred-height: 680px;
+    background: Look.canvas;
+    default-font-family: Ui.font;
+    default-font-size: 14px;
+
+    public function force-theme(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    keys := FocusScope {
+        capture-key-pressed(e) => {
+            if e.text == Key.Escape && Ui.panel != "" {
+                Ui.close-panel();
+                return accept;
+            }
+            return reject;
+        }
+        if Ui.screen == "app": Shell { window-height: root.height; }
+        if Ui.screen != "app" && Ui.screen != "": LockScreen { }
+        if Ui.panel != "": Panel { }
+    }
+}
