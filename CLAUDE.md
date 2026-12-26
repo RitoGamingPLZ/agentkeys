@@ -70,6 +70,14 @@ win for `broker/` and `app/`):
   change are one preset only when both are "allow".
 - Just before a key is read the call must still be allowed what it was allowed
   when it arrived, also after waiting for the person.
+- A role token decides the session's default role. The person can add other
+  roles of the same project: to one session (in memory only, gone with the
+  session and on any lock, also by time, pause, reset, accepted change or
+  deletion of the role), or to the default role for good (`also`, not
+  transitive). Per secret the higher level of read and of write counts.
+- An agent only asks for a role (`request_role`). Only the person gives one,
+  in the app or `agentkeys-cli serve`, never in the agent's terminal. A call
+  is asked in the terminal only if every role the session has allows that.
 - A question is answered in the app's process. It may also be answered over
   the agent's own MCP session (form elicitation with no fields) when the
   role allows terminal answers, the secret is not `always_ask` and the

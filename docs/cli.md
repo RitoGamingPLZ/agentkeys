@@ -65,7 +65,7 @@ agentkeys-cli serve
 | `secret list` | Unlock and list secret names, scopes, base URLs, and whether a value is stored. |
 | `secret add <name> --url <https://...> [...]` | Add (or `--update`) a secret. Supports `--send bearer\|header\|basic\|query`, `--path`, `--always-ask`, `--header 'Name: value'` (repeatable) and `--form`. |
 | `secret remove <name>` | Delete a secret and revoke it from every role. |
-| `role list` | Unlock and list roles, terminal switch state, and grants. |
+| `role list` | Unlock and list roles, terminal switch state, grants, and the roles each also has. |
 | `role add <project>/<name> [--no-terminal] [--client <c>]` | Create a role and print its one-time token and agent snippet. |
 | `role grant <project>/<name> <secret> [--read l] [--write l]` | Set `read` (GET/HEAD) and `write` (POST/PUT/PATCH/DELETE) to `off`, `ask`, or `allow`. |
 | `role terminal <project>/<name> <on\|off>` | Toggle MCP elicitation approvals inside the agent's terminal. |
@@ -107,6 +107,10 @@ it, and field names with `[` or `]` are refused.
 
 `--update` keeps the headers and form setting unless you give new ones.
 `--no-headers` and `--no-form` remove them.
+
+## Extra roles
+
+An agent can ask with `request_role` for another role of its project. `agentkeys-cli serve` shows the question: type `a` to allow it for that session, `always` to add it to the agent's default role (saved as `also` in the settings), or `d` to deny. A session's extra roles end with the session and when `serve` stops. Such a question is never asked in the agent's terminal.
 
 ## Locking with the desktop app
 

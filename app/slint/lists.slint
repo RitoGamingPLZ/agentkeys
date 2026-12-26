@@ -116,40 +116,45 @@ export component RoleList inherits Card {
             accessible-label: "Roles";
             for row[i] in Ui.roles: Rectangle {
                 width: list.visible-width;
-                height: 37px;
+                height: 54px;
                 background: touch.has-hover ? Look.hover : Focus.has == "role:" + row.id ? Look.selected : transparent;
                 touch := TouchArea {
                     enabled: Ui.panel == "";
                     mouse-cursor: pointer;
                     clicked => { Ui.open("role", row.id); }
                 }
-                HorizontalLayout {
+                VerticalLayout {
                     padding: 8px;
                     padding-left: 12px;
-                    VerticalLayout {
-                        width: root.wide * 22%;
-                        alignment: start;
-                        Link {
-                            text: row.name;
-                            label: row.id;
-                            name: "role:" + row.id;
-                            bold: true;
-                            blocked: Ui.panel != "";
-                            clicked => { Ui.open("role", row.id); }
-                            other-key(k) => {
-                                if k != Key.UpArrow && k != Key.DownArrow { return false; }
-                                let next = i + (k == Key.UpArrow ? -1 : 1);
-                                if next >= 0 && next < Ui.roles.length {
-                                    list.ensure-row-visible(next, ScrollBehavior.instant);
-                                    Focus.want = "role:" + Ui.roles[next].id;
+                    spacing: 2px;
+                    alignment: start;
+                    HorizontalLayout {
+                        VerticalLayout {
+                            width: root.wide * 22%;
+                            alignment: start;
+                            Link {
+                                text: row.name;
+                                label: row.id;
+                                name: "role:" + row.id;
+                                bold: true;
+                                blocked: Ui.panel != "";
+                                clicked => { Ui.open("role", row.id); }
+                                other-key(k) => {
+                                    if k != Key.UpArrow && k != Key.DownArrow { return false; }
+                                    let next = i + (k == Key.UpArrow ? -1 : 1);
+                                    if next >= 0 && next < Ui.roles.length {
+                                        list.ensure-row-visible(next, ScrollBehavior.instant);
+                                        Focus.want = "role:" + Ui.roles[next].id;
+                                    }
+                                    return true;
                                 }
-                                return true;
                             }
                         }
+                        Cell { width: root.wide * 20%; text: row.project; }
+                        Cell { width: root.wide * 58% - 130px; text: row.access; }
+                        Cell { width: 130px; text: row.terminal ? "On" : "Off"; }
                     }
-                    Cell { width: root.wide * 20%; text: row.project; }
-                    Cell { width: root.wide * 58% - 130px; text: row.access; }
-                    Cell { width: 130px; text: row.terminal ? "On" : "Off"; }
+                    Small { text: row.connected; wrap: no-wrap; overflow: elide; }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Look.line; }
             }

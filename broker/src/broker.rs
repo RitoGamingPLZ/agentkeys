@@ -1,6 +1,6 @@
 //! The one owner of the secrets, the roles and the questions.
 
-use crate::approvals::{ANSWER_WITHIN, Answer, Approvals, PendingKind, Source};
+use crate::approvals::{ANSWER_WITHIN, Answer, Approvals, PendingKind, Source, sanitised_client};
 use crate::book::{Book, Grant, Role, SecretEntry, role_id};
 use crate::vault::{Kdf, Vault, VaultState};
 use base64::Engine;
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 const FILE: &str = "agentkeys.toml";
@@ -69,6 +69,66 @@ pub struct Broker {
     stored: Mutex<HashMap<String, bool>>,
     /// Held over a write of the `answered` file.
     noting: Mutex<()>,
+    /// The open agent sessions. One is gone when its server is dropped.
+    sessions: Mutex<Vec<Weak<Session>>>,
+    opened: AtomicU64,
+}
+
+/// One agent session: the role of its token, and what the person gave it on
+/// top of that.
+pub(crate) struct Session {
+    pub(crate) id: u64,
+    /// The default role, `project/role`.
+    pub(crate) role: String,
+    pub(crate) token_hash: String,
+    pub(crate) client: Arc<OnceLock<String>>,
+    /// The extra roles, by id. In memory only.
+    extra: Mutex<Vec<String>>,
+    /// Grows when an extra role is taken away.
+    taken: AtomicU64,
+    opened_at: chrono::DateTime<chrono::Utc>,
+    used_at: Mutex<chrono::DateTime<chrono::Utc>>,
+    approvals: Arc<Approvals>,
+}
+
+impl Session {
+    pub(crate) fn touch(&self) {
+        *self.used_at.lock().unwrap() = chrono::Utc::now();
+    }
+
+    /// Drop the extra roles `keep` says no to. `true`: some were.
+    fn retain(&self, keep: impl Fn(&String) -> bool) -> bool {
+        let mut extra = self.extra.lock().unwrap();
+        let before = extra.len();
+        extra.retain(keep);
+        let taken = extra.len() != before;
+        if taken {
+            self.taken.fetch_add(1, Ordering::SeqCst);
+        }
+        taken
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Only one that was listed.
+        if self.client.get().is_some() {
+            self.approvals.bump();
+        }
+    }
+}
+
+/// An open session, as the app lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionInfo {
+    pub id: u64,
+    /// `project/role`.
+    pub role: String,
+    pub client: String,
+    /// The extra roles, `project/role`.
+    pub extra: Vec<String>,
+    pub opened_at: chrono::DateTime<chrono::Utc>,
+    pub used_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl Broker {
@@ -111,6 +171,8 @@ impl Broker {
             changed_outside: AtomicBool::new(!ours),
             stored: Mutex::default(),
             noting: Mutex::default(),
+            sessions: Mutex::default(),
+            opened: AtomicU64::new(0),
         })
     }
 
@@ -146,6 +208,7 @@ impl Broker {
         let roles = book.role.iter().map(Role::id).collect();
         book.validate(&Present)?;
         self.save(book)?;
+        self.clear_extras();
         self.changed_outside.store(false, Ordering::SeqCst);
         self.finish_password_change();
         self.notify();
@@ -163,6 +226,7 @@ impl Broker {
             // Pause first: it must hold even if the marker cannot be written.
             self.paused.store(true, Ordering::SeqCst);
             self.epoch.fetch_add(1, Ordering::SeqCst);
+            self.clear_extras();
             self.approvals.deny_all(None);
             self.notify();
             return std::fs::write(marker, "").map_err(WardenError::Io);
@@ -245,6 +309,11 @@ impl Broker {
 
     /// [`Broker::unlock`] for another length of time, for tests.
     pub fn unlock_for(&self, password: &Secret, lasts: Duration) -> Result<()> {
+        // An unlock that ran out and was not locked yet ends what it gave.
+        if self.vault.state() != VaultState::Unlocked {
+            self.expire();
+            self.clear_extras();
+        }
         let _changing = self.changing.lock().unwrap();
         let settings = self.raw.read().unwrap().clone();
         self.vault
@@ -304,12 +373,19 @@ impl Broker {
         self.notify();
     }
 
-    /// Forget the vault key, deny the calls that wait for an answer and end
-    /// the approval windows.
+    /// Forget the vault key, deny the calls that wait for an answer, end the
+    /// approval windows and take back the sessions' extra roles.
     pub fn lock(&self) {
-        if self.vault.lock() {
+        let was_open = self.vault.lock();
+        if was_open {
             self.epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        // After the vault is closed: none is added behind this.
+        let cleared = self.clear_extras();
+        if was_open {
             self.approvals.deny_calls();
+        }
+        if was_open || cleared {
             self.approvals.bump();
         }
     }
@@ -352,28 +428,214 @@ impl Broker {
         self.epoch.load(Ordering::SeqCst)
     }
 
-    /// What a call of `role` to `preset` would be allowed to do right now:
-    /// the preset and the role's token, hashed. `None`: nothing. An approval
-    /// holds only as long as this stays the same. With `token_hash`, only
-    /// for a session opened with that token.
-    pub(crate) fn ticket(
-        &self,
-        role: &str,
-        token_hash: Option<&str>,
-        preset: &str,
-    ) -> Option<String> {
-        if !self.serving() {
-            return None;
-        }
-        let book = self.book.read().unwrap();
-        let role = book.role(role)?;
-        if token_hash.is_some_and(|t| t != role.token_sha256) {
-            return None;
-        }
-        let presets = book.presets(role).ok()?;
+    /// What a call of `session` to `preset` would be allowed to do right
+    /// now: the preset and the role's token, hashed. `None`: nothing. An
+    /// approval holds only as long as this stays the same.
+    pub(crate) fn ticket(&self, session: &Session, preset: &str) -> Option<String> {
+        let presets = self.session_presets(session).ok()?;
         let preset = presets.iter().find(|p| p.name == preset)?;
         let preset = serde_json::to_string(preset).ok()?;
-        Some(format!("{} {preset}", role.token_sha256))
+        Some(format!("{} {preset}", session.token_hash))
+    }
+
+    /// What `session` may do right now. An error or nothing: no access.
+    pub(crate) fn session_presets(&self, session: &Session) -> Result<Vec<Preset>> {
+        if !self.serving() {
+            return Ok(vec![]);
+        }
+        let extra = self.extras(session);
+        let book = self.book.read().unwrap();
+        let merged = book
+            .role(&session.role)
+            .filter(|r| r.token_sha256 == session.token_hash)
+            .and_then(|r| book.merged(r, &extra));
+        match merged {
+            Some(role) => book.presets(&role),
+            None => Ok(vec![]),
+        }
+    }
+
+    /// The extra roles that count: none once the unlock is over, even before
+    /// the lock that drops them.
+    pub(crate) fn extras(&self, session: &Session) -> Vec<String> {
+        if self.vault.state() != VaultState::Unlocked {
+            return vec![];
+        }
+        session.extra.lock().unwrap().clone()
+    }
+
+    /// A window of `session` holds while this stays the same.
+    pub(crate) fn epoch_of(&self, session: &Session) -> u64 {
+        self.epoch() + session.taken.load(Ordering::SeqCst)
+    }
+
+    /// Whether a question of `session` may be answered in its terminal: every
+    /// role it has must allow that.
+    pub(crate) fn terminal_allowed(&self, session: &Session) -> bool {
+        let extra = self.extras(session);
+        let book = self.book.read().unwrap();
+        book.role(&session.role).is_some_and(|role| {
+            let also = role.also.iter().map(|name| role_id(&role.project, name));
+            role.terminal
+                && also
+                    .chain(extra)
+                    .all(|id| book.role(&id).is_some_and(|r| r.terminal))
+        })
+    }
+
+    /// The role and its extra roles, as the audit log names a session.
+    pub(crate) fn session_label(&self, session: &Session) -> String {
+        let mut label = session.role.clone();
+        for id in self.extras(session) {
+            label.push('+');
+            label.push_str(id.rsplit('/').next().unwrap_or_default());
+        }
+        label
+    }
+
+    pub(crate) fn new_session(&self, role: &str, token_hash: &str) -> Arc<Session> {
+        let now = chrono::Utc::now();
+        let session = Arc::new(Session {
+            id: self.opened.fetch_add(1, Ordering::SeqCst) + 1,
+            role: role.to_string(),
+            token_hash: token_hash.to_string(),
+            client: Arc::default(),
+            extra: Mutex::default(),
+            taken: AtomicU64::new(0),
+            opened_at: now,
+            used_at: Mutex::new(now),
+            approvals: self.approvals.clone(),
+        });
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|s| s.strong_count() > 0);
+        sessions.push(Arc::downgrade(&session));
+        session
+    }
+
+    /// The sessions that are still there. The registry is not locked any
+    /// more when one of them is dropped.
+    fn live(&self) -> Vec<Arc<Session>> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// The sessions and extra roles held in memory, whatever shows them.
+    #[cfg(feature = "test-clock")]
+    pub fn held(&self) -> (usize, usize) {
+        let live = self.live();
+        let extras = live.iter().map(|s| s.extra.lock().unwrap().len()).sum();
+        (live.len(), extras)
+    }
+
+    /// The open sessions of agents that have said who they are and whose
+    /// token still works. None while locked.
+    pub fn sessions(&self) -> Vec<SessionInfo> {
+        if self.vault_state() != VaultState::Unlocked {
+            return vec![];
+        }
+        let live = self.live();
+        // A copy: `set_extras` reads the book while it holds a session's roles.
+        let book = self.book();
+        live.iter()
+            .filter(|s| {
+                book.role(&s.role)
+                    .is_some_and(|r| r.token_sha256 == s.token_hash)
+            })
+            .filter_map(|s| {
+                Some(SessionInfo {
+                    id: s.id,
+                    role: s.role.clone(),
+                    client: sanitised_client(s.client.get()?),
+                    extra: s.extra.lock().unwrap().clone(),
+                    opened_at: s.opened_at,
+                    used_at: *s.used_at.lock().unwrap(),
+                })
+            })
+            .collect()
+    }
+
+    /// Take back every session's extra roles. `true`: there were some.
+    fn clear_extras(&self) -> bool {
+        let mut any = false;
+        for session in self.live() {
+            any |= session.retain(|_| false);
+        }
+        any
+    }
+
+    /// Make `roles` of the extra roles of `session`, unless it may no longer
+    /// have any: something locked, paused or changed the settings since
+    /// `epoch`. The check is under the lock a lock of the vault takes to drop
+    /// them.
+    fn set_extras(
+        &self,
+        session: &Session,
+        epoch: u64,
+        change: impl FnOnce(&[String]) -> Vec<String>,
+    ) -> Result<()> {
+        let mut extra = session.extra.lock().unwrap();
+        if self.vault.state() != VaultState::Unlocked || self.epoch() != epoch {
+            return invalid("agentkeys was locked or changed just now; nothing was given");
+        }
+        let roles = change(&extra);
+        if !roles.is_empty() && !self.serving() {
+            return invalid("agentkeys gives no agent anything right now");
+        }
+        let book = self.book.read().unwrap();
+        let role = book
+            .role(&session.role)
+            .filter(|r| r.token_sha256 == session.token_hash);
+        let Some(role) = role else {
+            return invalid("this session no longer exists");
+        };
+        let ours = |id: &String| {
+            *id != session.role && book.role(id).is_some_and(|r| r.project == role.project)
+        };
+        if !roles.iter().all(ours) {
+            return invalid("a session can only be given other roles of its project");
+        }
+        if extra.iter().any(|id| !roles.contains(id)) {
+            session.taken.fetch_add(1, Ordering::SeqCst);
+        }
+        *extra = roles;
+        Ok(())
+    }
+
+    /// Replace the extra roles of the session `id` with `roles` (role ids).
+    pub fn set_session_roles(&self, id: u64, mut roles: Vec<String>) -> Result<()> {
+        let epoch = self.epoch();
+        self.require_unlocked()?;
+        let Some(session) = self.live().into_iter().find(|s| s.id == id) else {
+            return invalid("this session no longer exists");
+        };
+        roles.sort();
+        roles.dedup();
+        self.set_extras(&session, epoch, |_| roles)?;
+        self.revoke();
+        self.notify();
+        Ok(())
+    }
+
+    /// Set the roles (names of the same project) every session of the role
+    /// `id` has too.
+    pub fn set_role_also(&self, id: &str, also: Vec<String>) -> Result<()> {
+        self.change(|book| {
+            role_mut(book, id)?.also = also;
+            Ok(None)
+        })?;
+        self.approvals.forgive(id, None);
+        Ok(())
+    }
+
+    /// Deny the questions about something that is now different.
+    fn revoke(&self) {
+        self.approvals.revoke(
+            |session, preset| self.ticket(session, preset),
+            |wanted| {
+                let book = self.book.read().unwrap();
+                book.role(wanted).map(|r| book.reached(r))
+            },
+        );
     }
 
     /// Ask the person to unlock, and wait for it.
@@ -512,15 +774,75 @@ impl Broker {
 
     /// Answer a question from the app's window.
     pub fn answer(&self, id: u64, answer: Answer) -> Result<bool> {
-        let call = self
-            .approvals
-            .list()
-            .iter()
-            .any(|p| p.id == id && matches!(p.kind, PendingKind::Call { .. }));
-        if call {
-            self.require_unlocked()?;
+        // Read before anything else: a lock from here on grants nothing.
+        let epoch = self.epoch();
+        let Some(question) = self.approvals.list().into_iter().find(|p| p.id == id) else {
+            return Ok(false);
+        };
+        match question.kind {
+            PendingKind::Role { wanted, .. } => {
+                return self.answer_role(id, &wanted, answer, epoch);
+            }
+            PendingKind::Call { .. } => self.require_unlocked()?,
+            _ => {}
+        }
+        if answer == Answer::Always {
+            return invalid("only a role can be allowed for good");
         }
         Ok(self.approvals.answer(id, answer))
+    }
+
+    /// Give a session the role it asked for: to it alone (`once`), or to
+    /// every session of its default role (`always`).
+    fn answer_role(&self, id: u64, wanted: &str, answer: Answer, epoch: u64) -> Result<bool> {
+        self.require_unlocked()?;
+        match answer {
+            Answer::Deny => return Ok(self.approvals.answer(id, answer)),
+            Answer::Window => return invalid("a role is allowed once, always or not at all"),
+            Answer::Once | Answer::Always => {}
+        }
+        let Some(session) = self.approvals.role_asker(id).and_then(|s| s.upgrade()) else {
+            return Ok(false);
+        };
+        if answer == Answer::Always {
+            // Saved before the agent hears of it. If it cannot be, the
+            // question stays.
+            self.change(|book| {
+                if self.approvals.role_asker(id).is_none() {
+                    return invalid("this question is no longer open");
+                }
+                let role = role_mut(book, &session.role)?;
+                if role.token_sha256 != session.token_hash {
+                    return invalid("this session no longer exists");
+                }
+                let name = wanted.rsplit('/').next().unwrap_or_default().to_string();
+                if !role.also.contains(&name) {
+                    role.also.push(name);
+                }
+                Ok(None)
+            })?;
+            if let Some(reply) = self.approvals.take_role(id) {
+                let _ = reply.send((true, Some(Source::App)));
+            }
+            return Ok(true);
+        }
+        // Taken first, so that a call cancelled by now gets nothing.
+        let Some(reply) = self.approvals.take_role(id).filter(|r| !r.is_closed()) else {
+            return Ok(false);
+        };
+        let given = self.set_extras(&session, epoch, |held| {
+            let mut roles = held.to_vec();
+            if !roles.iter().any(|r| r == wanted) {
+                roles.push(wanted.to_string());
+            }
+            roles
+        });
+        if given.is_ok() {
+            self.revoke();
+            self.notify();
+        }
+        let _ = reply.send((given.is_ok(), given.is_ok().then_some(Source::App)));
+        given.map(|()| true)
     }
 
     pub fn set_role_terminal(&self, id: &str, on: bool) -> Result<()> {
@@ -594,6 +916,7 @@ impl Broker {
                 name: name.to_string(),
                 token_sha256: sha256(token.as_bytes()),
                 terminal: true,
+                also: vec![],
                 grants,
             });
             Ok(None)
@@ -625,7 +948,12 @@ impl Broker {
 
     pub fn delete_role(&self, id: &str) -> Result<()> {
         self.change(|book| {
-            book.role.retain(|r| r.id() != id);
+            if let Some(gone) = book.role(id).cloned() {
+                book.role.retain(|r| r.id() != id);
+                for r in book.role.iter_mut().filter(|r| r.project == gone.project) {
+                    r.also.retain(|name| *name != gone.name);
+                }
+            }
             Ok(None)
         })?;
         self.approvals.deny_all(Some(id));
@@ -642,14 +970,14 @@ impl Broker {
         Some((role.id(), hash))
     }
 
-    /// What the role may do right now.
+    /// What a new session of the role may do right now.
     pub fn presets(&self, role: &str) -> Result<Vec<Preset>> {
         if !self.serving() {
             return Ok(vec![]);
         }
         let book = self.book.read().unwrap();
-        match book.role(role) {
-            Some(r) => book.presets(r),
+        match book.role(role).and_then(|r| book.merged(r, &[])) {
+            Some(r) => book.presets(&r),
             None => Ok(vec![]),
         }
     }
@@ -817,9 +1145,12 @@ impl Broker {
         *self.raw.write().unwrap() = raw;
         *self.book.write().unwrap() = book;
         self.epoch.fetch_add(1, Ordering::SeqCst);
+        // A deleted role is no session's extra role any more.
+        for session in self.live() {
+            session.retain(|id| self.book.read().unwrap().role(id).is_some());
+        }
         // Questions about something that is now different are over.
-        self.approvals
-            .revoke(|role, preset| self.ticket(role, None, preset));
+        self.revoke();
         Ok(())
     }
 }
@@ -832,16 +1163,17 @@ pub struct Activity {
     pub answered_in: Option<Source>,
 }
 
-/// A role's presets, read from the broker on every call, so a change in
+/// A session's presets, read from the broker on every call, so a change in
 /// the app holds for sessions that are already open.
-pub struct RolePresets {
-    pub broker: Arc<Broker>,
-    pub role: String,
+pub(crate) struct RolePresets {
+    pub(crate) broker: Arc<Broker>,
+    pub(crate) session: Arc<Session>,
 }
 
 impl PresetSource for RolePresets {
     fn list(&self) -> Result<Vec<Preset>> {
-        self.broker.presets(&self.role)
+        self.session.touch();
+        self.broker.session_presets(&self.session)
     }
 
     fn find(&self, name: &str) -> Result<Option<Preset>> {

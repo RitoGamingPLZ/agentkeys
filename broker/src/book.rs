@@ -89,6 +89,10 @@ pub struct Role {
     /// Whether a question may also be answered in the agent's terminal.
     #[serde(default = "yes")]
     pub terminal: bool,
+    /// Other roles of the project, by name, whose access every session of
+    /// this role has too. Their own `also` does not count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
     /// By secret name. No entry: no access.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grants: BTreeMap<String, Grant>,
@@ -105,7 +109,7 @@ pub struct Grant {
     pub write: Level,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     #[default]
@@ -189,6 +193,33 @@ impl Book {
 
     pub fn secret(&self, name: &str) -> Option<&SecretEntry> {
         self.secret.iter().find(|s| s.name == name)
+    }
+
+    /// `role` as a session holds it: its own grants and those of its `also`
+    /// roles and of `extra` (role ids), per secret the higher level of read
+    /// and of write. `None`: one of them is no role of this project.
+    pub fn merged(&self, role: &Role, extra: &[String]) -> Option<Role> {
+        let mut out = role.clone();
+        let also = role.also.iter().map(|name| role_id(&role.project, name));
+        for id in also.chain(extra.iter().cloned()) {
+            let more = self.role(&id).filter(|r| r.project == role.project)?;
+            for (secret, grant) in &more.grants {
+                let held = out.grants.entry(secret.clone()).or_default();
+                held.read = held.read.max(grant.read);
+                held.write = held.write.max(grant.write);
+            }
+        }
+        Some(out)
+    }
+
+    /// The grants of `role` itself that give anything: of secrets that are
+    /// there and that its project may be granted.
+    pub fn reached(&self, role: &Role) -> BTreeMap<String, Grant> {
+        role.grants
+            .iter()
+            .filter(|(name, _)| self.secret(name).is_some_and(|s| reaches(s, &role.project)))
+            .map(|(name, grant)| (name.clone(), *grant))
+            .collect()
     }
 
     /// What `role` may do, as the presets mcp-warden enforces. A grant of a
@@ -277,6 +308,18 @@ impl Book {
             if r.token_sha256.len() != 64 || !tokens.insert(&r.token_sha256) {
                 return bad(format!("role '{}' has no valid token of its own", r.id()));
             }
+            let mut also = HashSet::new();
+            for name in &r.also {
+                if *name == r.name
+                    || !also.insert(name)
+                    || self.role(&role_id(&r.project, name)).is_none()
+                {
+                    return bad(format!(
+                        "role '{}' can only also have other roles of its project, each once",
+                        r.id()
+                    ));
+                }
+            }
             for name in r.grants.keys() {
                 match self.secret(name) {
                     None => return bad(format!("role '{}': no secret named '{name}'", r.id())),
@@ -360,6 +403,15 @@ mod tests {
         let two = entry(json!({ "headers": { "x-v": "2" } })).keychain_name();
         let names = HashSet::from([old, form, one, two]);
         assert_eq!(names.len(), 4);
+    }
+
+    #[test]
+    fn a_role_without_also_is_written_back_the_same() {
+        let file = "[[role]]\nproject = \"shop\"\nname = \"reader\"\ntoken_sha256 = \"x\"\n\
+                    terminal = true\n";
+        let book: Book = toml::from_str(file).unwrap();
+        assert!(book.role[0].also.is_empty());
+        assert_eq!(toml::to_string(&book).unwrap(), file);
     }
 
     #[test]

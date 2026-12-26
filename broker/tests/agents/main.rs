@@ -4,6 +4,7 @@ mod access;
 mod common;
 mod http;
 mod questions;
+mod roles;
 mod settings;
 mod terminal;
 mod vault;

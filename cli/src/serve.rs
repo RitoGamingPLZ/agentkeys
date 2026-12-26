@@ -124,6 +124,24 @@ fn handle_line(broker: &Broker, current: Option<&Pending>, line: &str) {
                 }
             }
         }
+        PendingKind::Role { .. } => {
+            let answer = match choice.as_str() {
+                "a" | "once" => Some(Answer::Once),
+                "always" => Some(Answer::Always),
+                "d" | "deny" => Some(Answer::Deny),
+                _ => {
+                    eprintln!("Type: a (this session), always (for good), or d (deny).");
+                    None
+                }
+            };
+            if let Some(answer) = answer {
+                match broker.answer(q.id, answer) {
+                    Ok(true) => eprintln!("Answered question #{}.", q.id),
+                    Ok(false) => eprintln!("Question #{} is no longer open.", q.id),
+                    Err(e) => eprintln!("Could not answer #{}: {e}", q.id),
+                }
+            }
+        }
         PendingKind::Access { .. } => {
             if choice == "d" || choice == "deny" || choice == "dismiss" {
                 let _ = broker.answer(q.id, Answer::Deny);
@@ -182,6 +200,27 @@ fn print_question(q: &Pending) {
             } else {
                 let _ = write!(err, "[a] allow once, [d] deny: ");
             }
+        }
+        PendingKind::Role {
+            wanted,
+            reason,
+            grants,
+            ..
+        } => {
+            let _ = writeln!(err, "Asks for the role: {wanted}");
+            let _ = writeln!(err, "Reason: {reason}");
+            for (secret, grant) in grants {
+                let _ = writeln!(
+                    err,
+                    "  {secret}: read {:?}, write {:?}",
+                    grant.read, grant.write
+                );
+            }
+            let _ = write!(
+                err,
+                "[a] allow for this session, type always to add it to {} for good, [d] deny: ",
+                q.role
+            );
         }
         PendingKind::Access {
             service,

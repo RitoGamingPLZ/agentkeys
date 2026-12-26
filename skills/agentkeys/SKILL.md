@@ -1,6 +1,6 @@
 ---
 name: agentkeys
-description: Use whenever a task needs an API key, token, or external HTTP API call (GitHub, Vercel, Cloudflare, Linear, Stripe, etc.) and the `agentkeys` MCP server is connected, or when a user gets tired of pasting secrets into chat. Keeps credentials encrypted and out of context using role-scoped `list_presets`, `proxy_http`, and `request_access`.
+description: Use whenever a task needs an API key, token, or external HTTP API call (GitHub, Vercel, Cloudflare, Linear, Stripe, etc.) and the `agentkeys` MCP server is connected, or when a user gets tired of pasting secrets into chat. Keeps credentials encrypted and out of context using role-scoped `list_presets`, `proxy_http`, `request_access`, and `request_role`.
 ---
 
 # Using agentkeys
@@ -18,7 +18,8 @@ To connect another agent, the user runs `agentkeys-cli connect <project>/<name> 
    - Read-only grants appear as `<secret>.read`.
    - Write grants appear as `<secret>.write`.
    - Combined `allow`+`allow` grants appear as `<secret>`.
-3. **If no preset matches**, call `request_access` with `service`, `reason`, and optional `url` (the user will review and verify the URL themselves). Never fall back to asking for raw keys in chat.
+3. **If the task needs more access than `list_presets` shows**, call `request_role` with no arguments to list the other roles of your project, then with `role` and `reason` to ask for one. It waits for the user's answer (`granted`, `denied` or `timeout`). After `granted`, call `list_presets` again: preset names can change. The role lasts for this session.
+4. **If no preset or role matches**, call `request_access` with `service`, `reason`, and optional `url` (the user will review and verify the URL themselves). Never fall back to asking for raw keys in chat.
 
 ## Handling responses and errors
 

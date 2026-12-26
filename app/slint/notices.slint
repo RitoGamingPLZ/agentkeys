@@ -86,6 +86,57 @@ component Question inherits Banner {
     Small { text: n.countdown; }
 }
 
+// An agent asks for another role of its project.
+component RoleQuestion inherits Banner {
+    in property <Notice> n;
+    in property <length> room;
+    tone: "info";
+    ReadBox {
+        name: "scroll:" + n.key;
+        label: "Question from " + n.asker;
+        height: min(self.wanted, root.room);
+        seen: n.seen;
+        gated: true;
+        blocked: Ui.panel != "";
+        ask: Ui.look;
+        looked => { Ui.looked(n.key, self.tall, self.room, self.across, self.offset); }
+        Words { text: n.asker + " asks for the role " + n.secret + "."; }
+        Heading { text: "The agent says why"; }
+        Code { text: n.data; label: "The agent says why"; }
+        Heading { text: "What " + n.secret + " may do"; }
+        Words { text: n.summary; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            text: "Deny";
+            name: "deny:" + n.key;
+            enabled: !n.sent;
+            blocked: Ui.panel != "";
+            clicked => { Ui.notice(n.key, "deny"); }
+        }
+        Rectangle { }
+        Button {
+            text: "Always for " + n.role;
+            name: "always:" + n.key;
+            elides: true;
+            enabled: n.allow;
+            blocked: Ui.panel != "";
+            clicked => { Ui.notice(n.key, "always"); }
+        }
+        Button {
+            text: "This session only";
+            name: "once:" + n.key;
+            primary: true;
+            enabled: n.allow;
+            blocked: Ui.panel != "";
+            clicked => { Ui.notice(n.key, "once"); }
+        }
+    }
+    Small { text: "Always: every session with this role's token gets it."; horizontal-alignment: right; }
+    Small { text: n.countdown; }
+}
+
 component AgainList inherits Banner {
     in property <Notice> n;
     Words { text: "Connect your agents again."; font-weight: 600; }
@@ -147,6 +198,7 @@ export component Notices inherits VerticalLayout {
         }
         if n.kind == "reconnect": AgainList { n: n; }
         if n.kind == "call": Question { n: n; room: root.read-room; }
+        if n.kind == "role": RoleQuestion { n: n; room: root.read-room; }
         if n.kind == "access": Banner {
             tone: "info";
             Words { text: n.asker + " asks for access to " + n.secret + "."; }

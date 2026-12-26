@@ -1,7 +1,8 @@
 //! Text from an agent as it is shown, and the lines made of it.
 
-use agentkeys_channel::{Pending, Scope};
+use agentkeys_channel::{Grant, Level, Pending, Scope};
 use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
 
 /// Characters that are not seen but change what is: controls, direction
 /// marks, zero width and other invisible characters.
@@ -65,6 +66,28 @@ pub fn asker(q: &Pending) -> String {
     }
 }
 
+/// What a role would give, one line per secret.
+pub fn gives(grants: &BTreeMap<String, Grant>) -> String {
+    let word = |level| match level {
+        Level::Off => "no",
+        Level::Ask => "ask me",
+        Level::Allow => "yes",
+    };
+    let lines: Vec<String> = grants
+        .iter()
+        .filter(|(_, g)| (g.read, g.write) != (Level::Off, Level::Off))
+        .map(|(name, g)| {
+            let (read, change) = (word(g.read), word(g.write));
+            format!("{}: read {read}, change {change}", line(name))
+        })
+        .collect();
+    if lines.is_empty() {
+        "This role gives no access to any secret.".into()
+    } else {
+        lines.join("\n")
+    }
+}
+
 pub fn minutes(seconds: u64) -> u64 {
     (seconds + 30) / 60
 }
@@ -110,6 +133,24 @@ mod tests {
     }
 
     #[test]
+    fn what_a_role_gives_is_one_line_per_secret() {
+        let grant = |read, write| Grant { read, write };
+        let grants = BTreeMap::from([
+            ("a\nb".to_string(), grant(Level::Allow, Level::Ask)),
+            ("none".to_string(), grant(Level::Off, Level::Off)),
+            ("z".to_string(), grant(Level::Off, Level::Allow)),
+        ]);
+        assert_eq!(
+            gives(&grants),
+            "a b: read yes, change ask me\nz: read no, change yes"
+        );
+        assert_eq!(
+            gives(&BTreeMap::new()),
+            "This role gives no access to any secret."
+        );
+    }
+
+    #[test]
     fn the_lines_say_what_the_web_screen_said() {
         assert_eq!(
             scope_line(900, Some(Scope::Change), "github"),
@@ -123,6 +164,7 @@ mod tests {
             id: 1,
             role: "shop/builder".into(),
             client: "claude-code".into(),
+            session: None,
             asked_at: now,
             kind: agentkeys_channel::PendingKind::Unlock { expires_at: now },
         };

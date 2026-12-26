@@ -68,7 +68,8 @@ pub fn at_end(content: f32, room: f32, offset: f32) -> bool {
 pub fn may_answer(kind: &PendingKind, answer: Answer, gate: &Gate, now: Instant) -> bool {
     match (kind, answer) {
         (_, Answer::Deny) => true,
-        (PendingKind::Call { .. }, Answer::Once) => gate.may_allow(now),
+        (PendingKind::Call { .. } | PendingKind::Role { .. }, Answer::Once) => gate.may_allow(now),
+        (PendingKind::Role { .. }, Answer::Always) => gate.may_allow(now),
         (
             PendingKind::Call {
                 window_seconds: Some(s),
@@ -145,6 +146,31 @@ mod tests {
         let mut gate = Gate::new(Instant::now());
         gate.look(0.0, 0.0, 0.0, 0.0);
         assert!(!gate.seen());
+    }
+
+    #[test]
+    fn a_role_is_given_once_or_for_good_never_for_a_while() {
+        let start = Instant::now();
+        let later = start + ANSWER_DELAY;
+        let role = PendingKind::Role {
+            wanted: "shop/deployer".into(),
+            reason: String::new(),
+            grants: Default::default(),
+            expires_at: Utc::now(),
+        };
+        for answer in [Answer::Once, Answer::Always] {
+            let mut gate = Gate::new(start);
+            gate.look(900.0, 400.0, 460.0, 0.0);
+            assert!(!may_answer(&role, answer, &gate, later));
+            gate.look(900.0, 400.0, 460.0, 500.0);
+            assert!(!may_answer(&role, answer, &gate, start));
+            assert!(may_answer(&role, answer, &gate, later));
+        }
+        let mut gate = Gate::new(start);
+        gate.look(10.0, 400.0, 460.0, 0.0);
+        assert!(!may_answer(&role, Answer::Window, &gate, later));
+        assert!(may_answer(&role, Answer::Deny, &gate, start));
+        assert!(!may_answer(&call(), Answer::Always, &gate, later));
     }
 
     #[test]

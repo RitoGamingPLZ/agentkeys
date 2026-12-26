@@ -2,7 +2,7 @@
 
 import { TextEdit, CheckBox, Switch } from "std-widgets.slint";
 import { Look, Focus, Icons, Icon, Button, Link, Words, Small, Heading, Code } from "theme.slint";
-import { Card, Labelled, Field, Picker, Page } from "widgets.slint";
+import { Card, Labelled, Field, Picker, Page, Tick } from "widgets.slint";
 import { Ui, SecretForm, RoleForm, ConnectForm } from "state.slint";
 
 component Two inherits HorizontalLayout {
@@ -230,6 +230,44 @@ component Grants inherits VerticalLayout {
     if RoleForm.grants.length > 0: Small { text: "Read: look things up (GET). Change: create, edit and delete (POST, PUT, PATCH, DELETE)."; }
 }
 
+component AlsoGets inherits VerticalLayout {
+    spacing: 6px;
+    Heading { text: "Also gets"; }
+    if RoleForm.also.length == 0: Small { text: "There is no other role in this project."; }
+    if RoleForm.also.length > 0: Small { text: "Every session with this role's token may also do what these roles may. Changes work at once."; }
+    for r in RoleForm.also: Tick {
+        text: r.name;
+        label: "Also gets " + r.name;
+        name: "also:" + r.name;
+        checked: r.on;
+        toggled(on) => { RoleForm.set-also(r.name, on); }
+    }
+}
+
+component ConnectedNow inherits VerticalLayout {
+    spacing: 4px;
+    Heading { text: "Connected now"; }
+    if RoleForm.sessions.length == 0: Small { text: "No agent connected."; }
+    if RoleForm.sessions.length > 0 && RoleForm.also.length > 0: Small { text: "Tick a role to add it to one session. Ends when the agent disconnects or you lock agentkeys."; }
+    for s in RoleForm.sessions: VerticalLayout {
+        padding-top: s.role == "" ? 6px : 0px;
+        if s.role == "": Words { text: s.text; font-weight: 600; wrap: char-wrap; }
+        if s.role == "": Small { text: s.times; }
+        if s.role != "": HorizontalLayout {
+            padding-left: 12px;
+            Tick {
+                horizontal-stretch: 1;
+                text: s.always ? s.text + " (every session)" : s.text;
+                label: s.label;
+                name: "session:" + s.key;
+                checked: s.on;
+                enabled: !s.always;
+                toggled(on) => { RoleForm.set-session-role(s.session, s.role, on); }
+            }
+        }
+    }
+}
+
 component RoleBody inherits VerticalLayout {
     spacing: 10px;
     Left {
@@ -240,6 +278,9 @@ component RoleBody inherits VerticalLayout {
     Heading { text: "Access"; }
     Small { text: "Changes work at once, also for agents that are already connected."; }
     Grants { }
+    AlsoGets { }
+    if RoleForm.extra-status != "": Small { text: RoleForm.extra-status; }
+    ConnectedNow { }
 }
 
 component AddRoleBody inherits VerticalLayout {

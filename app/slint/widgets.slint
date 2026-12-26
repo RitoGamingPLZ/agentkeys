@@ -75,6 +75,54 @@ export component Page inherits ScrollView {
     }
 }
 
+// A box that shows what the program says and nothing of its own, so that a
+// refused change goes back.
+export component Tick inherits Rectangle {
+    in property <string> text;
+    in property <string> label: text;
+    in property <string> name;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    min-height: max(28px, words.min-height + 8px);
+    opacity: enabled ? 1 : 0.6;
+    accessible-role: checkbox;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled { toggled(!checked); } }
+    HorizontalLayout {
+        spacing: 8px;
+        padding-left: 2px;
+        padding-right: 6px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: root.checked ? Look.accent : Look.underline;
+            background: root.checked ? Look.accent : transparent;
+            if root.checked: Icon {
+                width: 14px;
+                height: 14px;
+                stroke: Look.on-accent;
+                stroke-width: 2px;
+                commands: "M4.5 10.5 l3.5 3.5 l7.5 -8";
+            }
+        }
+        words := Words { text: root.text; wrap: char-wrap; vertical-alignment: center; horizontal-stretch: 1; accessible-role: none; }
+    }
+    TouchArea { enabled: root.enabled; clicked => { root.toggled(!root.checked); } }
+    scope := Press {
+        name: root.name;
+        enabled: root.enabled;
+        pressed-by-key => { root.toggled(!root.checked); }
+    }
+    if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 4px; }
+}
+
 // One of several: a round mark and a label.
 export component Choice inherits Rectangle {
     in property <string> text;

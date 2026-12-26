@@ -2,11 +2,11 @@
 //! what the person pressed. It holds no data of its own beyond what is on
 //! screen.
 
-use crate::model::{self, Grant, Level, Overview, SERVICES, SendAs};
+use crate::model::{self, Grant, Overview, SERVICES, SendAs};
 use crate::shared::gate::{self, ANSWER_DELAY, Gate};
 use crate::shared::text::{self, block, line};
 use crate::{Again, ConnectForm, EventRow, Focus, GrantRow, Main, Notice, RoleForm, RoleRow};
-use crate::{SecretForm, SecretRow, Ui};
+use crate::{AlsoRow, SecretForm, SecretRow, SessionRow, Ui};
 use agentkeys_channel::{Answer, Command, Hidden, PendingKind};
 use chrono::Utc;
 use serde_json::Value;
@@ -56,6 +56,8 @@ pub struct App {
     roles: Rc<VecModel<RoleRow>>,
     event_rows: Rc<VecModel<EventRow>>,
     grant_rows: Rc<VecModel<GrantRow>>,
+    also_rows: Rc<VecModel<AlsoRow>>,
+    session_rows: Rc<VecModel<SessionRow>>,
     /// The grants as chosen in the open role panel, by secret.
     grants: BTreeMap<String, Grant>,
     /// The secret or role of the open panel.
@@ -177,6 +179,8 @@ impl App {
             roles: Rc::default(),
             event_rows: Rc::default(),
             grant_rows: Rc::default(),
+            also_rows: Rc::default(),
+            session_rows: Rc::default(),
             grants: BTreeMap::new(),
             target: String::new(),
             wanted: None,
@@ -194,8 +198,10 @@ impl App {
         state.set_secrets(app.secrets.clone().into());
         state.set_roles(app.roles.clone().into());
         state.set_events(app.event_rows.clone().into());
-        ui.global::<RoleForm>()
-            .set_grants(app.grant_rows.clone().into());
+        let role = ui.global::<RoleForm>();
+        role.set_grants(app.grant_rows.clone().into());
+        role.set_also(app.also_rows.clone().into());
+        role.set_sessions(app.session_rows.clone().into());
         ui.global::<SecretForm>().set_services(strings(
             std::iter::once("Something else")
                 .chain(SERVICES.iter().map(|s| s.label))
@@ -342,6 +348,8 @@ impl App {
         self.again.set_vec(Vec::new());
         self.secrets.set_vec(Vec::new());
         self.roles.set_vec(Vec::new());
+        self.also_rows.set_vec(Vec::new());
+        self.session_rows.set_vec(Vec::new());
         self.event_rows.set_vec(Vec::new());
     }
 
@@ -398,6 +406,10 @@ impl App {
         let focused = ui.global::<Focus>().get_has();
         self.draw_list();
         self.draw_notices();
+        // Also under an open panel; what is chosen in its grants stays.
+        if state.get_panel() == "role" {
+            self.draw_role_extras();
+        }
         // The row under the keyboard may have moved.
         if state.get_panel() == ""
             && (focused.starts_with("secret:") || focused.starts_with("role:"))
@@ -456,14 +468,17 @@ impl App {
                 self.writes += sync(&self.secrets, rows, |r| r.name.clone());
             }
             "roles" => {
+                let now = (self.wall)();
                 let rows: Vec<RoleRow> = model::found_roles(&o, &search)
                     .into_iter()
                     .map(|r| RoleRow {
                         id: line(&r.id).into(),
                         name: line(&r.name).into(),
                         project: line(&r.project).into(),
-                        access: line(&model::access_summary(&r.grants)).into(),
+                        access: line(&model::role_access(r)).into(),
                         terminal: r.terminal,
+                        connected: model::connected_line(&model::sessions_of(&o, &r.id), now)
+                            .into(),
                     })
                     .collect();
                 if o.roles.is_empty() {
@@ -474,7 +489,7 @@ impl App {
                 } else if rows.is_empty() {
                     empty = ("Nothing found", "No role matches your search.");
                 }
-                height += 37.0 * rows.len() as f32;
+                height += 54.0 * rows.len() as f32;
                 self.writes += sync(&self.roles, rows, |r| r.id.clone());
             }
             "activity" => {
@@ -587,7 +602,7 @@ impl App {
         let now = (self.now)();
         let open: HashSet<String> = model::questions(&o).map(model::question_key).collect();
         self.questions.retain(|k, _| open.contains(k));
-        let mut calls = false;
+        let mut counting = false;
         for q in model::questions(&o) {
             let key = model::question_key(q);
             let state = self
@@ -610,7 +625,7 @@ impl App {
                     expires_at,
                     in_terminal,
                 } => {
-                    calls = true;
+                    counting = true;
                     let offered = window_seconds.filter(|s| *s > 0);
                     out.push(Notice {
                         key: key.into(),
@@ -628,6 +643,28 @@ impl App {
                             .into(),
                         countdown: text::countdown(*expires_at, (self.wall)()).into(),
                         in_terminal: *in_terminal,
+                        seen: state.gate.seen(),
+                        allow: !state.sent && state.gate.may_allow(now),
+                        sent: state.sent,
+                        ..Default::default()
+                    });
+                }
+                PendingKind::Role {
+                    wanted,
+                    reason,
+                    grants,
+                    expires_at,
+                } => {
+                    counting = true;
+                    out.push(Notice {
+                        key: key.into(),
+                        kind: "role".into(),
+                        asker,
+                        secret: line(wanted).into(),
+                        role: line(&q.role).into(),
+                        summary: text::gives(grants).into(),
+                        data: block(reason).into(),
+                        countdown: text::countdown(*expires_at, (self.wall)()).into(),
                         seen: state.gate.seen(),
                         allow: !state.sent && state.gate.may_allow(now),
                         sent: state.sent,
@@ -655,7 +692,7 @@ impl App {
         if before != keys(&self.notices) {
             self.arm();
         }
-        if !calls {
+        if !counting {
             self.clock.stop();
         } else if !self.clock.running() {
             self.clock
@@ -675,7 +712,7 @@ impl App {
                 continue;
             };
             let expires = model::questions(o).find_map(|q| match &q.kind {
-                PendingKind::Call { expires_at, .. }
+                PendingKind::Call { expires_at, .. } | PendingKind::Role { expires_at, .. }
                     if model::question_key(q) == n.key.as_str() =>
                 {
                     Some(*expires_at)
@@ -725,7 +762,7 @@ impl App {
             let Some(q) = self.questions.get(n.key.as_str()) else {
                 continue;
             };
-            if n.kind != "call" {
+            if n.kind != "call" && n.kind != "role" {
                 continue;
             }
             let (seen, allow) = (q.gate.seen(), !q.sent && q.gate.may_allow(now));
@@ -858,6 +895,7 @@ impl App {
         match action {
             "once" => self.answer(key, Answer::Once),
             "window" => self.answer(key, Answer::Window),
+            "always" => self.answer(key, Answer::Always),
             "deny" => self.answer(key, Answer::Deny),
             "done" => {
                 if let Some(id) = self.pending_id(key) {
@@ -1140,8 +1178,126 @@ impl App {
         f.set_terminal(terminal);
         f.set_status("".into());
         self.draw_grants(&project);
+        f.set_extra_status("".into());
+        self.draw_role_extras();
         let title = self.target.clone();
         self.panel("role", &title, from);
+    }
+
+    /// "Also gets" and "Connected now" of the role panel.
+    fn draw_role_extras(&mut self) {
+        let Some(o) = &self.overview else { return };
+        let Some(role) = o.roles.iter().find(|r| r.id == self.target) else {
+            return;
+        };
+        let others = model::siblings(o, role);
+        let also: Vec<AlsoRow> = others
+            .iter()
+            .map(|r| AlsoRow {
+                name: line(&r.name).into(),
+                on: role.also.contains(&r.name),
+            })
+            .collect();
+        let now = (self.wall)();
+        let mut rows = Vec::new();
+        for s in model::sessions_of(o, &role.id) {
+            let session = s.id.to_string();
+            let client = model::client_of(s);
+            let opened = model::when(s.opened_at, now.with_timezone(&chrono::Local));
+            rows.push(SessionRow {
+                key: session.as_str().into(),
+                session: session.as_str().into(),
+                text: client.as_str().into(),
+                times: format!("Opened {opened}, used {}", model::ago(s.used_at, now)).into(),
+                ..Default::default()
+            });
+            for r in &others {
+                let always = role.also.contains(&r.name);
+                let name = line(&r.name);
+                rows.push(SessionRow {
+                    key: format!("{session}/{name}").into(),
+                    session: session.as_str().into(),
+                    role: name.as_str().into(),
+                    text: name.as_str().into(),
+                    label: format!("{name} for {client}, opened {opened}").into(),
+                    on: always || s.extra.contains(&r.id),
+                    always,
+                    ..Default::default()
+                });
+            }
+        }
+        self.writes += sync(&self.also_rows, also, |r| r.name.clone());
+        self.writes += sync(&self.session_rows, rows, |r| r.key.clone());
+    }
+
+    /// Every session of the panel's role gets `name`, or no longer.
+    pub fn set_also(&mut self, name: &str, on: bool) {
+        let Some(o) = &mut self.overview else { return };
+        let Some(i) = o.roles.iter().position(|r| r.id == self.target) else {
+            return;
+        };
+        let Some(name) = model::siblings(o, &o.roles[i])
+            .iter()
+            .find(|r| line(&r.name) == name)
+            .map(|r| r.name.clone())
+        else {
+            return;
+        };
+        let also = &mut o.roles[i].also;
+        also.retain(|n| *n != name);
+        if on {
+            also.push(name);
+        }
+        let also = also.clone();
+        let id = self.target.clone();
+        self.set_extra(Command::SetRoleAlso { id, also });
+    }
+
+    /// Give one session the role `name`, or take it away.
+    pub fn set_session_role(&mut self, session: &str, name: &str, on: bool) {
+        let Some(o) = &mut self.overview else { return };
+        let Some(role) = o.roles.iter().find(|r| r.id == self.target) else {
+            return;
+        };
+        let Some(wanted) = model::siblings(o, role)
+            .iter()
+            .find(|r| line(&r.name) == name)
+            .map(|r| r.id.clone())
+        else {
+            return;
+        };
+        let Some(s) = o
+            .sessions
+            .iter_mut()
+            .find(|s| s.role == self.target && s.id.to_string() == session)
+        else {
+            return;
+        };
+        s.extra.retain(|id| *id != wanted);
+        if on {
+            s.extra.push(wanted);
+        }
+        let (id, roles) = (s.id, s.extra.clone());
+        self.set_extra(Command::SetSessionRoles { id, roles });
+    }
+
+    /// Send a change of extra roles. It is on screen already, so that the
+    /// next one builds on it; the core's answer has the last word.
+    fn set_extra(&mut self, command: Command) {
+        self.draw_role_extras();
+        let seq = self.panel_seq;
+        self.call(command, move |app, said| {
+            if let Some(ui) = app.ui()
+                && seq == app.panel_seq
+            {
+                ui.global::<RoleForm>().set_extra_status(match said {
+                    Ok(_) => "Saved.".into(),
+                    Err(why) => line(&why).into(),
+                });
+            }
+            app.stale = true;
+            app.refresh();
+        });
     }
 
     fn open_add_role(&mut self) {
@@ -1172,8 +1328,8 @@ impl App {
                 GrantRow {
                     name: line(&s.name).into(),
                     always_ask: s.always_ask,
-                    read: g.read.index(),
-                    write: g.write.index(),
+                    read: g.read as i32,
+                    write: g.write as i32,
                 }
             })
             .collect();
@@ -1196,10 +1352,10 @@ impl App {
         };
         let g = self.grants.entry(row_data.name.to_string()).or_default();
         if write {
-            g.write = Level::from_index(level);
+            g.write = model::level_of(level);
             row_data.write = level;
         } else {
-            g.read = Level::from_index(level);
+            g.read = model::level_of(level);
             row_data.read = level;
         }
         self.grant_rows.set_row_data(row as usize, row_data);
@@ -1216,7 +1372,7 @@ impl App {
             };
             self.grants
                 .insert(row.name.to_string(), Grant { read, write });
-            (row.read, row.write) = (read.index(), write.index());
+            (row.read, row.write) = (read as i32, write as i32);
             self.grant_rows.set_row_data(i, row);
         }
     }

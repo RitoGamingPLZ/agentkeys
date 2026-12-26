@@ -139,7 +139,7 @@ Get-FileHash .\agentkeys-windows-x64-setup.exe   # compare with SHA256SUMS
 ## For AI agents and contributors
 
 - **[llms.txt](llms.txt)** and **[llms-full.txt](llms-full.txt)**: structured, machine-readable overview for AI agents and crawlers.
-- **[skills/agentkeys/SKILL.md](skills/agentkeys/SKILL.md)**: reusable Agent Skill for calling `list_presets`, `proxy_http`, and `request_access`.
+- **[skills/agentkeys/SKILL.md](skills/agentkeys/SKILL.md)**: reusable Agent Skill for calling `list_presets`, `proxy_http`, `request_access`, and `request_role`.
 - **[AGENTS.md](AGENTS.md)**: repository layout, licence boundary, security invariants, and verification commands for coding agents.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)**: human and AI contributor guide and PR checklist (`sh scripts/check.sh`).
 - **[SECURITY.md](SECURITY.md)**: private vulnerability reporting and security scope.

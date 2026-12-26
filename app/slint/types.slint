@@ -3,11 +3,15 @@
 export struct Notice {
     key: string,
     // "failure", "problem", "paused", "port", "outside", "reconnect",
-    // "call" or "access".
+    // "call", "role" or "access".
     kind: string,
     text: string,
     asker: string,
+    // The secret, or the role asked for.
     secret: string,
+    // The role of the agent that asks for another one.
+    role: string,
+    // The request of a call, or what a role gives.
     summary: string,
     // The data of a call, or the reason an agent gave.
     data: string,
@@ -44,6 +48,29 @@ export struct RoleRow {
     project: string,
     access: string,
     terminal: bool,
+    // Which agents are connected now.
+    connected: string,
+}
+
+// Another role of the project, in the panel of a role.
+export struct AlsoRow {
+    name: string,
+    on: bool,
+}
+
+// A session of the panel's role, or one of the roles it can be given.
+export struct SessionRow {
+    key: string,
+    session: string,
+    // Empty: the line of the session itself.
+    role: string,
+    // The agent, and since when; or the role again.
+    text: string,
+    times: string,
+    label: string,
+    on: bool,
+    // Every session of this role has it.
+    always: bool,
 }
 
 export struct EventRow {

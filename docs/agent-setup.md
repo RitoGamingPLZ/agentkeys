@@ -261,7 +261,7 @@ AGENTKEYS_TOKEN=<ROLE_TOKEN>
 
 ## Install the agent skill
 
-Teach your agent to check `list_presets`, call `proxy_http`, use `request_access`, and stop asking for raw API keys:
+Teach your agent to check `list_presets`, call `proxy_http`, use `request_role` and `request_access`, and stop asking for raw API keys:
 
 - **Claude Code plugin:**
   ```
@@ -271,5 +271,7 @@ Teach your agent to check `list_presets`, call `proxy_http`, use `request_access
 - **Standalone skill (`SKILL.md`):** copy [`skills/agentkeys/`](../skills/agentkeys/) into your agent's skills directory (for example `~/.claude/skills/agentkeys`).
 
 ## Verify the connection
+
+A token gives the agent one default role. When a task needs more, the agent calls `request_role` and you allow another role of the same project for that session, or always.
 
 Ask your agent: *"List the presets available through agentkeys."* It should call `list_presets` and show only the secrets granted to that role. No secret values are ever returned.
