@@ -367,7 +367,11 @@ async fn changes_hold_for_open_sessions_at_once() {
     assert_eq!(status(&agent.http("github", "GET").await), Some(200));
 
     w.broker.set_paused(true).unwrap();
-    assert!(agent.http("github", "GET").await["error"].is_object());
+    let refused = agent.http("github", "GET").await;
+    assert!(
+        refused.to_string().contains("paused all agents"),
+        "{refused}"
+    );
     // A restart does not end a pause.
     let restarted = Broker::open_with(w.dir.path(), w.kc.clone(), CHEAP).unwrap();
     assert!(restarted.paused());

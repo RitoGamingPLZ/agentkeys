@@ -197,6 +197,11 @@ async function flows() {
     assert.deepEqual((await db(page)).roles[0].grants.github, { read: "allow", write: "allow" });
     assert.match(await text(page, "#view"), /change yes[\s\S]*Off/);
   });
+  await check("a secret without a value says so in the list, also with no description", async () => {
+    const filled = await open("s=filled");
+    assert.match(await text(filled, "#view"), /linear[\s\S]*Enter value again/);
+    await filled.close();
+  });
   await check("search keeps its text and focus when data changes", async () => {
     await page.type('[data-key="search"]', "zzz");
     await page.evaluate(() => window.__mock.emit());

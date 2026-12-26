@@ -1,4 +1,4 @@
-name: [s.name, (s.description || s.always_ask || s.has_value === false) && h("use strict";
+"use strict";
 
 const shell = document.getElementById("shell");
 const view = document.getElementById("view");
@@ -280,7 +280,7 @@ function secretsPage() {
       ? list("Secrets", ["Name", "Scope", "Address", "Used by"], found.map((s) => ({
         key: `secret:${s.name}`,
         open: () => secretPanel(state.secrets.find((x) => x.name === s.name)),
-        name: [s.name, (s.description || s.always_ask) && h("div", { className: "sub", title: s.description ?? "" },
+        name: [s.name, (s.description || s.always_ask || s.has_value === false) && h("div", { className: "sub", title: s.description ?? "" },
           s.has_value === false && h("span", { className: "tag" }, "Enter value again"),
           s.always_ask && h("span", { className: "tag" }, "Always asks"), s.description)],
         cells: [s.project ?? "Global", s.base_url, usedBy(s.name).join(", ") || "No role yet"],

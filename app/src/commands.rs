@@ -216,6 +216,7 @@ pub fn retry(app: AppHandle) {
 
 #[tauri::command(async)]
 pub fn show_main(app: AppHandle) {
+    windows::hide_ask(&app);
     windows::open_main(&app);
 }
 

@@ -33,6 +33,14 @@ pub fn open_main(app: &AppHandle) {
     });
 }
 
+/// Put the question window away, so that it does not cover the main window
+/// the person asked for from it. The question stays open and listed there.
+pub fn hide_ask(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(ASK) {
+        let _ = w.hide();
+    }
+}
+
 /// Show the window for each question that wants it, and put it away when
 /// none does. A question the agent's terminal is asking does not want it
 /// until the terminal turns out unable to answer.

@@ -182,20 +182,29 @@ async fn proxy(
     })?;
     // A call the role could never make, or a paused agentkeys, is refused at
     // once: only a call that could run is worth asking for the password.
-    let could_run = broker.serving()
-        && broker
-            .presets(role)
-            .is_ok_and(|p| p.iter().any(|p| p.name == args.preset_name));
+    let could_run = broker
+        .presets(role)
+        .is_ok_and(|p| p.iter().any(|p| p.name == args.preset_name));
     let mut waited = false;
-    if could_run {
-        let refuse = |why: String| {
-            let summary = mcp_warden::executor::summary::http(&args.method, None, &args.path);
-            let err = mcp_warden_core::error::WardenError::Executor(why.clone());
-            server
-                .executor
-                .record_refused(&args.preset_name, "proxy_http", &summary, &err);
-            McpError::invalid_request(why, None)
+    let refuse = |why: String| {
+        let summary = mcp_warden::executor::summary::http(&args.method, None, &args.path);
+        let err = mcp_warden_core::error::WardenError::Executor(why.clone());
+        server
+            .executor
+            .record_refused(&args.preset_name, "proxy_http", &summary, &err);
+        McpError::invalid_request(why, None)
+    };
+    // Say why, or the agent takes it that the secret is gone.
+    if !broker.serving() {
+        let why = if broker.paused() {
+            "the user has paused all agents in agentkeys; nothing was sent"
+        } else {
+            "the settings of agentkeys were changed outside the app and the user has not \
+             accepted them; nothing was sent"
         };
+        return Err(refuse(why.into()));
+    }
+    if could_run {
         if broker.vault_state() == VaultState::New {
             return Err(refuse(
                 "the user has not set a password in agentkeys yet".into(),
