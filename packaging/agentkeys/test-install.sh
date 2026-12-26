@@ -17,7 +17,7 @@ tar -czf "$tmp/files/$cli_file" -C "$tmp/cli-src" agentkeys-cli
 (cd "$tmp/files" && sha256sum "$file" "$cli_file" >SHA256SUMS)
 python3 -I -m http.server 8765 --bind 127.0.0.1 --directory "$tmp/files" >/dev/null 2>&1 &
 server=$!
-sleep 1
+curl -fsS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8765/SHA256SUMS
 
 install() {
 	dir=$1
