@@ -9,6 +9,10 @@ Linux, installs and starts them (`smoke.py`), and publishes release
 the new `Casks/agentkeys.rb` and `bucket/agentkeys.json` to `main`. The version
 is set only inside the build. No secrets are needed.
 
+A number can be missing: when files in `.github/workflows` change on main while
+an older run still builds, GitHub does not let that run release its commit. It
+ends without a release, and the newer run releases its changes too.
+
 `release.yml` and `nix.yml` are mcp-warden's own publishing workflows. They are
 switched off outside `ermoluk/mcp-warden`.
 
