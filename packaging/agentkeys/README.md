@@ -28,10 +28,24 @@ must be **public**, or downloads, taps and attestations do not work.
 5. Push the branch as `main`: `git push <remote> agentkeys:main`. Do not push
    upstream's `v*` tags.
 
-## winget (manual)
+## winget (not live yet)
 
-winget has its own central repository, so a person must send each new package.
-To get filled-in manifests from a release:
+winget has its own central repository, so `winget install` works only after
+Microsoft has merged a pull request there. Not every commit goes to winget.
+
+Each release run keeps the filled-in manifests as the workflow artifact
+`winget`. `ci.yml` checks them on every pull request (`check-winget.sh`,
+Microsoft's schemas, and `winget validate` where the runner has winget).
+
+**By workflow (optional).** Add the repository secret `WINGET_TOKEN`, a
+classic GitHub token with the `public_repo` scope (wingetcreate does not
+support fine-grained ones) of an account that can fork
+`microsoft/winget-pkgs`. Then run `app-release` by hand on `main` and tick
+`winget`. It makes a new release and sends that one with Microsoft's
+`wingetcreate`. Without the tick nothing is sent; without the secret the job
+says so and ends. A failure there never fails the release.
+
+**By hand.** Download the manifests of a release, or make them again:
 
 ```bash
 gh release download app-v0.1.N -R owner/name -p SHA256SUMS
@@ -41,8 +55,10 @@ WINGET_OUT=winget-out sh packaging/agentkeys/render.sh 0.1.N SHA256SUMS owner/na
 Check with `winget validate winget-out`, then open a pull request to
 [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) with the
 files in `manifests/<first letter>/<owner>/agentkeys/0.1.N/`, or use
-`wingetcreate`. Microsoft's scanners may reject an unsigned installer. Not
-every commit needs to go to winget.
+`wingetcreate submit winget-out`.
+
+The builds are not code signed, and the manifest says so. Microsoft's checks
+may reject an unsigned installer.
 
 ## Signing (not set up yet)
 

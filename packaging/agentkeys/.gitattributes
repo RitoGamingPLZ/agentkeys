@@ -1,2 +1,4 @@
 # Run by bash on Windows runners too, where git would write CRLF.
 *.sh text eol=lf
+# Filled in by sed; the winget manifests must not get CRLF either.
+*.yaml.in text eol=lf

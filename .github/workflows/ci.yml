@@ -154,6 +154,47 @@ jobs:
           $found | Format-Table -AutoSize
           if ($found) { exit 1 }
 
+  # The winget manifests of a made-up release: their fields, Microsoft's
+  # schemas on Linux, and "winget validate" where the runner has winget.
+  winget:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh packaging/agentkeys/check-winget.sh winget-check
+        shell: bash
+      - name: Schema check
+        if: runner.os == 'Linux'
+        env:
+          # The winget-cli commit the schemas are taken from.
+          SCHEMAS: https://raw.githubusercontent.com/microsoft/winget-cli/dafe5e7795c6b36e2a8cea86aa9fddec898df795/schemas/JSON/manifests/v1.28.0
+        run: |
+          check() {
+            pipx run check-jsonschema==0.40.0 --schemafile "$SCHEMAS/manifest.$1.1.28.0.json" \
+              "winget-check/manifests/example-owner.agentkeys$2.yaml"
+          }
+          check version ""
+          check installer .installer
+          check defaultLocale .locale.en-US
+      - name: winget validate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Write-Host '::notice::This runner has no winget; the schema check on Linux covers the manifests.'
+            exit 0
+          }
+          winget validate --manifest winget-check/manifests
+          # 0x8A150028: valid, with warnings.
+          if ($LASTEXITCODE -eq -1978335192) { exit 0 }
+          exit $LASTEXITCODE
+
   # What `cargo install mcp-warden` without --locked builds: the newest
   # compatible version of every dependency, not the committed lockfile. Only
   # weekly: a new release of someone else must not block a release here.
