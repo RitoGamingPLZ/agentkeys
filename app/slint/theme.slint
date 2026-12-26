@@ -1,0 +1,378 @@
+// Colours and controls of both windows. Everything an agent wrote goes into
+// plain `text` properties only: never StyledText or markup.
+
+import { ScrollView, Palette } from "std-widgets.slint";
+import "fonts/Inter-Regular.ttf";
+import "fonts/Inter-SemiBold.ttf";
+
+export global Look {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> canvas: dark ? #1f1f1f : #fafafa;
+    out property <color> nav: dark ? #191919 : #f0f0f0;
+    out property <color> surface: dark ? #292929 : #ffffff;
+    out property <color> hover: dark ? #383838 : #f0f0f0;
+    out property <color> selected: dark ? #16334d : #ebf3fc;
+    out property <color> ink: dark ? #f5f5f5 : #242424;
+    out property <color> dim: dark ? #b3b3b3 : #5c5c5c;
+    out property <color> line: dark ? #404040 : #e0e0e0;
+    out property <color> control: dark ? #5c5c5c : #d1d1d1;
+    out property <color> underline: dark ? #adadad : #616161;
+    out property <color> accent: dark ? #479ef5 : #0f6cbd;
+    out property <color> accent-hover: dark ? #62abf5 : #115ea3;
+    out property <color> on-accent: dark ? #06121f : #ffffff;
+    out property <color> info: dark ? #1b2d40 : #f0f6fd;
+    out property <color> info-line: dark ? #2c5479 : #b4d6fa;
+    out property <color> warn-fill: dark ? #3b3019 : #fff8e1;
+    out property <color> warn-line: dark ? #806522 : #e8c15c;
+    out property <color> warn: dark ? #f7cf6b : #7a5300;
+    out property <color> bad: dark ? #ff99a4 : #b10e1c;
+    out property <color> bad-fill: #c50f1f;
+    out property <color> bad-soft: dark ? #3f1d21 : #fdf3f4;
+    out property <color> good: dark ? #7ad67a : #0e700e;
+    out property <color> code: dark ? #1a1a1a : #f5f5f5;
+    // A monospace family of this system; set by the program.
+    in property <string> mono;
+}
+
+// Where the keyboard is, by key, so that it can be given back.
+export global Focus {
+    in-out property <string> want;
+    in-out property <string> has;
+    // Where the focused control is on screen, for a scrolled part to show it.
+    in-out property <length> at;
+    in-out property <int> moved;
+}
+
+// Our own simple line icons, drawn on a 20 x 20 grid.
+export global Icons {
+    out property <string> key: "M10 13 a3.5 3.5 0 1 1 -7 0 a3.5 3.5 0 0 1 7 0 Z M9 10.5 L17 2.5 M14.5 5 L17 7.5 M12 7.5 L14 9.5";
+    out property <string> people: "M7.5 9 a3 3 0 1 0 0 -6 a3 3 0 0 0 0 6 Z M2.5 17 c0 -3 2.2 -5 5 -5 s5 2 5 5 M13 3.5 a3 3 0 0 1 0 5.4 M14.5 12.3 c1.9 0.6 3 2.4 3 4.7";
+    out property <string> activity: "M2 10.5 h3.5 l2.5 -6 l4 11 l2.5 -5 H18";
+    out property <string> settings: "M3 5.5 h8 m4 0 h2 M3 14.5 h2 m4 0 h8 M13 3.5 v4 M7 12.5 v4";
+    out property <string> plus: "M10 4 v12 M4 10 h12";
+    out property <string> refresh: "M16 10 a6 6 0 1 1 -1.8 -4.3 M16 3 v3.5 h-3.5";
+    out property <string> lock: "M5 9 h10 v8 H5 Z M7 9 V6.5 a3 3 0 0 1 6 0 V9 M10 12 v2";
+    out property <string> pause: "M7 4.5 v11 M13 4.5 v11";
+    out property <string> play: "M6.5 4.5 L15.5 10 l-9 5.5 Z";
+    out property <string> search: "M8.5 14 a5.5 5.5 0 1 0 0 -11 a5.5 5.5 0 0 0 0 11 Z M12.5 12.5 L17 17";
+    out property <string> close: "M5 5 l10 10 M15 5 L5 15";
+    out property <string> info: "M10 17.5 a7.5 7.5 0 1 1 0 -15 a7.5 7.5 0 0 1 0 15 Z M10 9 v4.5 M10 6.5 v0.3";
+    out property <string> warn: "M10 3 L18 17 H2 Z M10 8.5 v4 M10 14.8 v0.3";
+}
+
+export component Icon inherits Path {
+    width: 16px;
+    height: 16px;
+    viewbox-width: 20;
+    viewbox-height: 20;
+    stroke-width: 1.3px;
+    stroke-line-cap: round;
+    fill: transparent;
+}
+
+export component Mark inherits Rectangle {
+    in property <length> size: 28px;
+    width: size;
+    height: size;
+    horizontal-stretch: 0;
+    border-radius: size / 4;
+    background: #0f6cbd;
+    Icon {
+        width: root.size * 0.64;
+        height: self.width;
+        stroke: white;
+        stroke-width: 1.3px * (root.size / 28px);
+        commands: Icons.key;
+    }
+}
+
+export component Ring inherits Rectangle {
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-width: 2px;
+        border-color: Look.accent;
+        border-radius: 6px;
+    }
+}
+
+// Keyboard of anything that can be pressed, and giving the focus back.
+export component Press inherits FocusScope {
+    in property <string> name;
+    callback pressed-by-key;
+    callback other-key(string) -> bool;
+    width: 0px;
+    private property <string> want: Focus.want;
+    function take() {
+        if root.name != "" && Focus.want == root.name {
+            self.focus();
+            Focus.want = "";
+        }
+    }
+    changed want => { take(); }
+    init => { take(); }
+    changed has-focus => {
+        if self.has-focus {
+            Focus.has = root.name;
+            Focus.at = self.absolute-position.y;
+            Focus.moved += 1;
+        } else if Focus.has == root.name {
+            Focus.has = "";
+        }
+    }
+    key-pressed(e) => {
+        // A key held down answers nothing.
+        if (e.text == Key.Return || e.text == " ") && !e.repeat {
+            root.pressed-by-key();
+            return accept;
+        }
+        return root.other-key(e.text) ? accept : reject;
+    }
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <string> label: text;
+    in property <string> name;
+    in property <string> icon;
+    in property <bool> primary;
+    in property <bool> destroy;
+    in property <bool> danger;
+    // No border: the command bar and small close buttons.
+    in property <bool> subtle;
+    in property <bool> enabled: true;
+    // Behind an open panel: takes no focus and no click, looks the same.
+    in property <bool> blocked;
+    in property <bool> small;
+    callback clicked;
+    out property <bool> has-focus <=> scope.has-focus;
+    public function grab() { scope.focus(); }
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: small ? 26px : 32px;
+    border-radius: 4px;
+    border-width: subtle ? 0px : 1px;
+    border-color: primary ? Look.accent : destroy ? Look.bad-fill : Look.control;
+    background: touch.has-hover && enabled
+        ? (primary ? Look.accent-hover : destroy ? #b10e1c : Look.hover)
+        : (primary ? Look.accent : destroy ? Look.bad-fill : subtle ? transparent : Look.surface);
+    opacity: enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if enabled && !blocked { clicked(); } }
+    HorizontalLayout {
+        padding-left: root.small ? 8px : root.subtle ? 9px : 12px;
+        padding-right: self.padding-left;
+        spacing: 6px;
+        alignment: center;
+        if root.icon != "": Icon {
+            y: (parent.height - self.height) / 2;
+            commands: root.icon;
+            stroke: root.subtle && root.text != "" ? Look.accent : root.primary ? Look.on-accent : Look.ink;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: root.primary ? Look.on-accent : root.destroy ? #ffffff : root.danger ? Look.bad : Look.ink;
+            font-weight: root.subtle || root.small ? 400 : 600;
+            font-size: root.small ? 12.5px : 14px;
+            accessible-role: none;
+        }
+    }
+    touch := TouchArea { enabled: root.enabled && !root.blocked; clicked => { root.clicked(); } }
+    scope := Press {
+        name: root.name;
+        enabled: root.enabled && !root.blocked;
+        pressed-by-key => { root.clicked(); }
+    }
+    if scope.has-focus: Ring { }
+}
+
+export component Link inherits Rectangle {
+    in property <string> text;
+    in property <string> label: text;
+    in property <string> name;
+    in property <bool> blocked;
+    in property <bool> bold;
+    in property <bool> wraps;
+    callback clicked;
+    callback other-key(string) -> bool;
+    public function grab() { scope.focus(); }
+    min-height: max(20px, words.min-height);
+    preferred-width: words.preferred-width;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { if !blocked { clicked(); } }
+    words := Text {
+        x: 0px;
+        width: min(self.preferred-width, parent.width);
+        text: root.text;
+        color: Look.accent;
+        font-weight: root.bold ? 600 : 400;
+        wrap: root.wraps ? word-wrap : no-wrap;
+        overflow: elide;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    TouchArea {
+        width: words.width;
+        x: 0px;
+        enabled: !root.blocked;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    scope := Press {
+        name: root.name;
+        enabled: !root.blocked;
+        pressed-by-key => { root.clicked(); }
+        other-key(k) => { return root.other-key(k); }
+    }
+    if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 4px; }
+}
+
+// Text that may be long and may have no space in it.
+export component Words inherits Text {
+    wrap: word-wrap;
+    min-width: 0px;
+    color: Look.ink;
+}
+
+export component Small inherits Words {
+    color: Look.dim;
+    font-size: 12.5px;
+}
+
+export component Heading inherits VerticalLayout {
+    in property <string> text;
+    padding-top: 6px;
+    Words { text: root.text; font-size: 13px; font-weight: 600; }
+}
+
+// Read only, and can be selected and copied.
+export component Code inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <string> family: Look.mono;
+    public function copy-all() {
+        input.select-all();
+        input.copy();
+        input.clear-selection();
+    }
+    background: Look.code;
+    border-color: input.has-focus ? Look.accent : Look.line;
+    border-width: 1px;
+    border-radius: 4px;
+    VerticalLayout {
+        padding: 8px;
+        padding-left: 10px;
+        padding-right: 10px;
+        input := TextInput {
+            text: root.text;
+            accessible-label: root.label;
+            read-only: true;
+            single-line: false;
+            wrap: char-wrap;
+            color: Look.ink;
+            font-family: root.family;
+            font-size: 12.5px;
+        }
+    }
+}
+
+export component Noted inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> commands;
+    in property <color> color;
+    spacing: 6px;
+    Icon { stroke: root.color; commands: root.commands; y: 1px; }
+    Words { text: root.text; color: root.color; font-size: 12.5px; horizontal-stretch: 1; }
+}
+
+// What has to be read before an answer: it scrolls, says while there is more
+// below, and reports what is on screen. The program decides from that when an
+// allow button works.
+export component ReadBox inherits Rectangle {
+    in property <string> name;
+    in property <string> label;
+    in property <bool> seen;
+    // Whether the hint says that the end must be reached.
+    in property <bool> gated;
+    in property <bool> blocked;
+    in property <bool> quiet;
+    // Bumped by the program when it wants to be told again.
+    in property <int> ask;
+    in property <length> pad-x;
+    in property <length> pad-y;
+
+    // The height that would show all of it.
+    out property <length> wanted: page.preferred-height;
+    out property <length> tall: sv.content-height;
+    out property <length> room: sv.visible-height;
+    out property <length> across: sv.visible-width;
+    out property <length> offset: -sv.content-y;
+    property <bool> at-end: room > 0px && offset + room >= tall - 2px;
+    callback looked;
+    changed tall => { looked(); }
+    changed room => { looked(); }
+    changed across => { looked(); }
+    changed offset => { looked(); }
+    changed ask => { looked(); }
+    init => { looked(); }
+
+    public function top() { sv.content-y = 0px; }
+    function scroll-by(d: length) {
+        sv.content-y = clamp(sv.content-y - d, min(0px, sv.visible-height - sv.content-height), 0px);
+    }
+    public function key(k: string) -> bool {
+        if k == Key.DownArrow { scroll-by(40px); }
+        else if k == Key.UpArrow { scroll-by(-40px); }
+        else if k == Key.PageDown || k == " " { scroll-by(sv.visible-height - 40px); }
+        else if k == Key.PageUp { scroll-by(40px - sv.visible-height); }
+        else if k == Key.End { scroll-by(sv.content-height); }
+        else if k == Key.Home { scroll-by(-sv.content-height); }
+        else { return false; }
+        return true;
+    }
+
+
+    sv := ScrollView {
+        content-width: self.visible-width;
+        content-height: max(page.preferred-height, self.visible-height);
+        page := VerticalLayout {
+            width: sv.visible-width;
+            height: self.preferred-height;
+            y: 0px;
+            x: 0px;
+            padding-left: root.pad-x;
+            padding-right: root.pad-x;
+            padding-top: root.pad-y;
+            padding-bottom: root.pad-y;
+            spacing: 6px;
+            alignment: start;
+            @children
+        }
+    }
+    scope := Press {
+        name: root.name;
+        enabled: !root.blocked && !root.quiet;
+        other-key(k) => { return root.key(k); }
+    }
+    if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 4px; }
+    if root.room > 0px && !root.at-end: Rectangle {
+        y: parent.height - self.height - 4px;
+        width: hint.preferred-width + 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: Look.ink;
+        hint := Text {
+            text: root.gated && !root.seen ? "More below. Scroll to the end to allow." : "More below";
+            color: Look.surface;
+            font-size: 12px;
+            font-weight: 600;
+        }
+    }
+}

@@ -1,0 +1,390 @@
+// The side panel: a secret, a role, a new role, a new token and how to connect.
+
+import { TextEdit, CheckBox, Switch } from "std-widgets.slint";
+import { Look, Focus, Icons, Icon, Button, Link, Words, Small, Heading, Code } from "theme.slint";
+import { Card, Labelled, Field, Picker, Page } from "widgets.slint";
+import { Ui, SecretForm, RoleForm, ConnectForm } from "state.slint";
+
+component Two inherits HorizontalLayout {
+    spacing: 12px;
+}
+
+component Left inherits HorizontalLayout {
+    alignment: start;
+    spacing: 8px;
+}
+
+component Note inherits Rectangle {
+    // "info" or "warning".
+    in property <string> tone: "warning";
+    background: tone == "info" ? Look.info : Look.warn-fill;
+    border-color: tone == "info" ? Look.info-line : Look.warn-line;
+    border-width: 1px;
+    border-radius: 4px;
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 10px;
+        Icon {
+            y: 11px;
+            commands: root.tone == "info" ? Icons.info : Icons.warn;
+            stroke: root.tone == "info" ? Look.accent : Look.warn;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            @children
+        }
+    }
+}
+
+// Projects there are already, to pick one.
+component Projects inherits HorizontalLayout {
+    in property <[string]> names;
+    callback picked(string);
+    alignment: start;
+    spacing: 8px;
+    Small { text: "In use:"; wrap: no-wrap; vertical-alignment: center; }
+    for n in root.names: Link {
+        text: n;
+        label: "Project " + n;
+        clicked => { root.picked(n); }
+    }
+}
+
+component SecretBody inherits VerticalLayout {
+    spacing: 12px;
+    if SecretForm.wanted != "": Note {
+        tone: "info";
+        Words { text: SecretForm.wanted; }
+        if SecretForm.wanted-address != "": Words { text: "The agent gave this address. Check it yourself before you use it: the secret will be sent there."; }
+        if SecretForm.wanted-address != "": Code { text: SecretForm.wanted-address; label: "Address the agent gave"; }
+    }
+    if SecretForm.is-new: Labelled {
+        text: "Service";
+        Picker {
+            first: true;
+            accessible-label: "Service";
+            model: SecretForm.services;
+            current-index <=> SecretForm.service;
+            selected => { SecretForm.picked(self.current-index); }
+        }
+    }
+    Two {
+        Labelled {
+            text: "Name";
+            Field { text <=> SecretForm.name; enabled: SecretForm.is-new; accessible-label: "Name"; placeholder-text: "github"; accepted => { Ui.save(); } }
+        }
+        Labelled {
+            text: "Project";
+            Field { first: !SecretForm.is-new; text <=> SecretForm.project; accessible-label: "Project"; placeholder-text: "Empty: global"; accepted => { Ui.save(); } }
+        }
+    }
+    if SecretForm.projects.length > 0: Projects { names: SecretForm.projects; picked(n) => { SecretForm.project = n; } }
+    Labelled {
+        text: "Secret value";
+        Field {
+            text <=> SecretForm.value;
+            input-type: password;
+            accessible-label: "Secret value";
+            placeholder-text: SecretForm.is-new ? "" : SecretForm.value-missing ? "Enter the value again" : "Leave empty to keep the stored value";
+            accepted => { Ui.save(); }
+        }
+    }
+    Labelled {
+        text: "API address";
+        hint: "The secret is sent only here.";
+        Field { text <=> SecretForm.address; accessible-label: "API address"; placeholder-text: "https://api.example.com"; accepted => { Ui.save(); } }
+    }
+    Labelled {
+        text: "What it is for";
+        hint: "Agents see this.";
+        Field { text <=> SecretForm.description; accessible-label: "What it is for"; placeholder-text: "Issues and pull requests"; accepted => { Ui.save(); } }
+    }
+    VerticalLayout {
+        CheckBox { text: "Always ask me, for every role and every call"; checked <=> SecretForm.always-ask; }
+        Small { text: "These questions are asked only in this app, never in a terminal."; }
+    }
+    Left {
+        Button {
+            text: (SecretForm.more ? "v  " : ">  ") + "More options";
+            label: "More options";
+            subtle: true;
+            clicked => { SecretForm.more = !SecretForm.more; }
+        }
+    }
+    if SecretForm.more: Labelled {
+        text: "How the API expects it";
+        Picker {
+            accessible-label: "How the API expects it";
+            model: ["Authorization: Bearer (most APIs)", "Another header", "User name and password", "In the address (?key=...)"];
+            current-index <=> SecretForm.how;
+        }
+    }
+    if SecretForm.more && SecretForm.how != 0: Two {
+        Labelled {
+            text: SecretForm.how == 1 ? "Header name" : SecretForm.how == 2 ? "User name" : "Parameter name";
+            Field { text <=> SecretForm.how-name; accessible-label: parent.text; accepted => { Ui.save(); } }
+        }
+        if SecretForm.how == 1: Labelled {
+            text: "Text before the secret";
+            Field { text <=> SecretForm.prefix; accessible-label: "Text before the secret"; placeholder-text: "Nothing"; accepted => { Ui.save(); } }
+        }
+    }
+    if SecretForm.more: Labelled {
+        text: "Allowed paths";
+        hint: "One pattern per line. Empty: every path.";
+        TextEdit { height: 72px; text <=> SecretForm.paths; accessible-label: "Allowed paths"; placeholder-text: "/repos/.*"; }
+    }
+    Left {
+        Button {
+            text: (SecretForm.advanced ? "v  " : ">  ") + "Advanced";
+            label: "Advanced";
+            subtle: true;
+            clicked => { SecretForm.advanced = !SecretForm.advanced; }
+        }
+    }
+    if SecretForm.advanced: Labelled {
+        text: "Extra headers";
+        hint: "One per line, Name: value. Not encrypted and shown in questions: never put a secret here.";
+        TextEdit { height: 72px; text <=> SecretForm.headers; accessible-label: "Extra headers"; placeholder-text: "anthropic-version: 2026-10-21"; }
+    }
+    if SecretForm.advanced: CheckBox {
+        text: "Send request bodies as form data (not JSON)";
+        checked <=> SecretForm.form-data;
+    }
+    if !SecretForm.is-new: Heading { text: "Used by"; }
+    if !SecretForm.is-new && SecretForm.used-by.length == 0: Small { text: "No role may use it yet."; }
+    for id in SecretForm.used-by: Link {
+        text: id;
+        wraps: true;
+        clicked => { Ui.open("secret-of-role", id); }
+    }
+}
+
+component TerminalSetting inherits VerticalLayout {
+    in property <bool> first;
+    callback toggled(bool);
+    spacing: 4px;
+    Left {
+        answer := Switch {
+            init => { if root.first { self.focus(); } }
+            text: "Answer in the agent's terminal";
+            checked <=> RoleForm.terminal;
+            toggled => { root.toggled(self.checked); }
+        }
+    }
+    Small { text: "When a role must ask you, you can also answer where the agent runs."; }
+    Small { text: "Asking only in the app is stricter: an agent that controls its own terminal cannot answer there."; }
+}
+
+component Grants inherits VerticalLayout {
+    spacing: 6px;
+    if RoleForm.grants.length == 0: Small { text: "There is no secret for this project yet. You can set access later."; }
+    if RoleForm.grants.length > 0: HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+        Small { text: "Set all:"; wrap: no-wrap; vertical-alignment: center; }
+        for kind[i] in ["Reader", "Builder", "Careful", "Trusted", "Nothing"]: Button {
+            text: kind;
+            small: true;
+            clicked => { RoleForm.set-all(i); }
+        }
+    }
+    if RoleForm.grants.length > 0: HorizontalLayout {
+        spacing: 8px;
+        Small { horizontal-stretch: 1; text: "Secret"; font-weight: 600; }
+        Small { width: 108px; text: "Read"; font-weight: 600; }
+        Small { width: 108px; text: "Change"; font-weight: 600; }
+    }
+    for g[i] in RoleForm.grants: HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Words { text: g.name; wrap: char-wrap; }
+            if g.always-ask: Small { text: "Always asks you"; }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 108px;
+            Picker {
+                width: 108px;
+                accessible-label: g.name + ": read";
+                model: ["No", "Ask me", "Yes"];
+                current-index: g.read;
+                selected => { RoleForm.set-grant(i, false, self.current-index); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 108px;
+            Picker {
+                width: 108px;
+                accessible-label: g.name + ": change";
+                model: ["No", "Ask me", "Yes"];
+                current-index: g.write;
+                selected => { RoleForm.set-grant(i, true, self.current-index); }
+            }
+        }
+    }
+    if RoleForm.grants.length > 0: Small { text: "Read: look things up (GET). Change: create, edit and delete (POST, PUT, PATCH, DELETE)."; }
+}
+
+component RoleBody inherits VerticalLayout {
+    spacing: 10px;
+    Left {
+        Button { text: "Connect an agent"; icon: Icons.key; clicked => { RoleForm.connect(); } }
+    }
+    TerminalSetting { first: true; toggled(on) => { RoleForm.set-terminal(on); } }
+    if RoleForm.status != "": Small { text: RoleForm.status; }
+    Heading { text: "Access"; }
+    Small { text: "Changes work at once, also for agents that are already connected."; }
+    Grants { }
+}
+
+component AddRoleBody inherits VerticalLayout {
+    spacing: 10px;
+    Two {
+        Labelled {
+            text: "Project";
+            Field { first: true; text <=> RoleForm.project; accessible-label: "Project"; placeholder-text: "shop"; edited => { RoleForm.project-edited(); } accepted => { Ui.save(); } }
+        }
+        Labelled {
+            text: "Role";
+            Field { text <=> RoleForm.name; accessible-label: "Role"; placeholder-text: "builder"; accepted => { Ui.save(); } }
+        }
+    }
+    if RoleForm.projects.length > 0: Projects { names: RoleForm.projects; picked(n) => { RoleForm.project = n; RoleForm.project-edited(); } }
+    TerminalSetting { }
+    Heading { text: "Access"; }
+    Grants { }
+}
+
+component TokenBody inherits VerticalLayout {
+    spacing: 10px;
+    Words { text: "A role's token is shown only once. To connect another agent, make a new token."; }
+    Words { text: "The old token stops working at once, so every agent that uses this role must be connected again."; }
+}
+
+component ConnectBody inherits VerticalLayout {
+    spacing: 10px;
+    Note { Words { text: "Copy this now. The token is shown only once."; } }
+    if ConnectForm.warning != "": Words { text: ConnectForm.warning; color: Look.bad; }
+    Labelled {
+        text: "Agent";
+        Picker {
+            first: true;
+            accessible-label: "Agent";
+            model: ConnectForm.agents;
+            current-index <=> ConnectForm.agent;
+            selected => { ConnectForm.picked(); }
+        }
+    }
+    Words { text: ConnectForm.hint; }
+    code := Code { text: ConnectForm.code; label: "Instructions"; }
+    Left {
+        Button {
+            text: ConnectForm.copied ? "Copied" : "Copy";
+            primary: true;
+            clicked => {
+                code.copy-all();
+                ConnectForm.copied = true;
+            }
+        }
+    }
+    if ConnectForm.ignore-file: Small { text: "Add this file to .gitignore: it contains the role's token."; }
+    if ConnectForm.env-file != "": VerticalLayout {
+        spacing: 10px;
+        Words { text: "Then put the token in " + ConnectForm.env-file + " and keep that file out of git:"; }
+        line := Code { text: ConnectForm.env-line; label: "Token line"; }
+        Left {
+            Button {
+                text: ConnectForm.line-copied ? "Copied" : "Copy token line";
+                clicked => {
+                    line.copy-all();
+                    ConnectForm.line-copied = true;
+                }
+            }
+        }
+    }
+}
+
+export component Panel inherits Rectangle {
+    // Behind it nothing can be pressed.
+    Rectangle {
+        background: #00000059;
+        TouchArea { }
+    }
+    Rectangle {
+        width: min(500px, parent.width);
+        x: parent.width - self.width;
+        background: Look.surface;
+        drop-shadow-blur: 32px;
+        drop-shadow-color: #0004;
+        accessible-role: groupbox;
+        accessible-label: Ui.panel-title;
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 16px;
+                padding-left: 24px;
+                padding-bottom: 8px;
+                spacing: 12px;
+                Words { text: Ui.panel-title; font-size: 18px; font-weight: 600; horizontal-stretch: 1; wrap: char-wrap; }
+                VerticalLayout {
+                    alignment: start;
+                    close := Button {
+                        icon: Icons.close;
+                        label: "Close";
+                        subtle: true;
+                        clicked => { Ui.close-panel(); }
+                        // The panel without a field starts here.
+                        init => { if Ui.panel == "token" { self.grab(); } }
+                    }
+                }
+            }
+            Page {
+                vertical-stretch: 1;
+                pad: 24px;
+                pad-top: 4px;
+                if Ui.panel == "secret": SecretBody { }
+                if Ui.panel == "role": RoleBody { }
+                if Ui.panel == "add-role": AddRoleBody { }
+                if Ui.panel == "token": TokenBody { }
+                if Ui.panel == "connect": ConnectBody { }
+                if Ui.panel-error != "": Words { text: Ui.panel-error; color: Look.bad; }
+            }
+            Rectangle { height: 1px; background: Look.line; }
+            VerticalLayout {
+                padding: 12px;
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 8px;
+                if Ui.confirm: Words {
+                    text: Ui.panel == "secret" ? "This deletes the stored value. No role can use it after that." : "Agents that use this role get nothing after that.";
+                    font-weight: 600;
+                }
+                if Ui.confirm: Left {
+                    Button { text: "Delete it now"; destroy: true; enabled: !Ui.panel-busy; clicked => { Ui.delete(); } }
+                    Button { text: "Keep it"; clicked => { Ui.confirm = false; } init => { self.grab(); } }
+                }
+                if !Ui.confirm && Ui.panel != "connect": HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        text: Ui.panel == "secret" ? "Save" : Ui.panel == "role" ? "Save access" : Ui.panel == "add-role" ? "Add role" : "Make a new token";
+                        primary: true;
+                        enabled: !Ui.panel-busy;
+                        clicked => { Ui.save(); }
+                    }
+                    Button { text: "Cancel"; clicked => { Ui.close-panel(); } }
+                    Rectangle { }
+                    if (Ui.panel == "secret" && !SecretForm.is-new) || Ui.panel == "role": Button {
+                        text: Ui.panel == "secret" ? "Delete secret" : "Delete role";
+                        danger: true;
+                        clicked => { Ui.confirm = true; }
+                    }
+                }
+                if Ui.panel == "connect": Left { Button { text: "Done"; clicked => { Ui.close-panel(); } } }
+            }
+        }
+    }
+}

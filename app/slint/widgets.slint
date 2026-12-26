@@ -1,0 +1,111 @@
+// Controls of the main window only.
+
+import { LineEdit, TextEdit, ComboBox, CheckBox, Switch, ScrollView } from "std-widgets.slint";
+import { Look, Focus, Icons, Icon, Press, Ring, Words, Small } from "theme.slint";
+
+export component Card inherits Rectangle {
+    background: Look.surface;
+    border-color: Look.line;
+    border-width: 1px;
+    border-radius: 8px;
+    @children
+}
+
+// A label, maybe a hint, and the control under it.
+export component Labelled inherits VerticalLayout {
+    in property <string> text;
+    in property <string> hint;
+    spacing: 4px;
+    Words { text: root.text; font-weight: 600; }
+    if root.hint != "": Small { text: root.hint; }
+    @children
+}
+
+// A field that is told where the focus is, so that a scrolled part can show it.
+export component Field inherits LineEdit {
+    in property <bool> first;
+    init => { if root.first { self.focus(); } }
+    changed has-focus => {
+        if self.has-focus {
+            Focus.at = self.absolute-position.y;
+            Focus.moved += 1;
+        }
+    }
+}
+
+export component Picker inherits ComboBox {
+    in property <bool> first;
+    init => { if root.first { self.focus(); } }
+    changed has-focus => {
+        if self.has-focus {
+            Focus.at = self.absolute-position.y;
+            Focus.moved += 1;
+        }
+    }
+}
+
+// A scrolled column that brings the focused control into view.
+export component Page inherits ScrollView {
+    in property <length> pad;
+    in property <length> pad-top: pad;
+    in property <length> most-width: 100000px;
+    property <int> moved: Focus.moved;
+    changed moved => {
+        if Focus.at < self.absolute-position.y {
+            self.content-y = min(0px, self.content-y + self.absolute-position.y - Focus.at + 24px);
+        } else if Focus.at > self.absolute-position.y + self.visible-height - 40px {
+            self.content-y = max(self.visible-height - self.content-height,
+                self.content-y - (Focus.at - self.absolute-position.y - self.visible-height + 56px));
+        }
+    }
+    content-width: self.visible-width;
+    content-height: max(column.preferred-height, self.visible-height);
+    column := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: min(root.visible-width, root.most-width);
+        height: self.preferred-height;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: root.pad-top;
+        padding-bottom: root.pad;
+        spacing: 12px;
+        alignment: start;
+        @children
+    }
+}
+
+// One of several: a round mark and a label.
+export component Choice inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> blocked;
+    callback clicked;
+    height: 28px;
+    horizontal-stretch: 0;
+    accessible-role: radio-button;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { clicked(); }
+    HorizontalLayout {
+        spacing: 8px;
+        padding-left: 2px;
+        padding-right: 6px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            border-width: root.checked ? 5px : 1px;
+            border-color: root.checked ? Look.accent : Look.underline;
+        }
+        Text { text: root.text; color: Look.ink; vertical-alignment: center; accessible-role: none; }
+    }
+    TouchArea { enabled: !root.blocked; clicked => { root.clicked(); } }
+    scope := Press {
+        enabled: !root.blocked;
+        pressed-by-key => { root.clicked(); }
+    }
+    if scope.has-focus: Ring { }
+}

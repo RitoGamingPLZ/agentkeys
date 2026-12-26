@@ -6,7 +6,6 @@
 
 mod child;
 mod commands;
-mod guard;
 mod tray;
 mod windows;
 
@@ -55,10 +54,7 @@ impl Core {
 
     /// Open the main window. `focus`: it may take the keyboard.
     fn open_main(&self, focus: bool) {
-        match guard::blocked() {
-            Some(why) => guard::tell(why),
-            None => self.ui.open(Window::Main, focus),
-        }
+        self.ui.open(Window::Main, focus);
     }
 
     /// Asked for by a second start. It does not take the keyboard from a
@@ -99,7 +95,7 @@ impl Core {
         let now = tray::State {
             paused,
             lockable: vault == VaultState::Unlocked,
-            tip: guard::blocked().map_or(tip, str::to_string),
+            tip,
         };
         self.tray.send_if_modified(|old| {
             *old != now && {
@@ -146,7 +142,6 @@ fn keep_memory_small() {
 
 fn main() {
     keep_memory_small();
-    guard::scrub_environment();
     let hidden = std::env::args().any(|a| a == HIDDEN);
     let dir = data_dir();
     let first_start = dir.as_ref().is_some_and(|d| !d.exists());
@@ -170,7 +165,7 @@ fn main() {
     let (tray, tray_state) = watch::channel(tray::State {
         paused: false,
         lockable: false,
-        tip: guard::blocked().unwrap_or("agentkeys").to_string(),
+        tip: "agentkeys".to_string(),
     });
     let core = Arc::new(Core {
         broker: RwLock::default(),
@@ -187,9 +182,7 @@ fn main() {
     // unlock it.
     let opening = core.clone();
     std::thread::spawn(move || start(&opening));
-    if let Some(why) = guard::blocked() {
-        guard::tell(why);
-    } else if !hidden {
+    if !hidden {
         core.open_main(true);
     }
     let actions = core.clone();

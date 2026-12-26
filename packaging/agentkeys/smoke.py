@@ -61,7 +61,7 @@ def start(command, log):
 
 
 def stop(process):
-    """End the app and everything it started (web view, AppImage runtime)."""
+    """End the app and everything it started (windows, AppImage runtime)."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
     else:

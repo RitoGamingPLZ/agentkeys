@@ -12,8 +12,7 @@ pub struct Child {
     pub proc: Proc,
 }
 
-/// The only variables a window program gets. Those that open a web view to
-/// other programs (`guard.rs`) are not among them.
+/// The only variables a window program gets.
 #[cfg(target_os = "linux")]
 const PASSED: &[&str] = &[
     "HOME",
@@ -41,15 +40,6 @@ const PASSED: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     "AT_SPI_BUS_ADDRESS",
     "NO_AT_BRIDGE",
-    "GDK_BACKEND",
-    "GDK_SCALE",
-    "GDK_DPI_SCALE",
-    "GTK_THEME",
-    "GTK_IM_MODULE",
-    // Set by people whose graphics driver and WebKit do not agree.
-    "WEBKIT_DISABLE_DMABUF_RENDERER",
-    "WEBKIT_DISABLE_COMPOSITING_MODE",
-    "LIBGL_ALWAYS_SOFTWARE",
 ];
 
 #[cfg(target_os = "macos")]
@@ -90,17 +80,7 @@ const PASSED: &[&str] = &[
 
 /// Lists of folders an AppImage sets so that its own libraries are found.
 #[cfg(target_os = "linux")]
-const APPIMAGE: &[&str] = &[
-    "LD_LIBRARY_PATH",
-    "GTK_PATH",
-    "GTK_EXE_PREFIX",
-    "GTK_DATA_PREFIX",
-    "GTK_IM_MODULE_FILE",
-    "GDK_PIXBUF_MODULE_FILE",
-    "GIO_MODULE_DIR",
-    "GIO_EXTRA_MODULES",
-    "GSETTINGS_SCHEMA_DIR",
-];
+const APPIMAGE: &[&str] = &["LD_LIBRARY_PATH"];
 
 fn environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
     let passed = |name: &OsString| {
@@ -186,7 +166,7 @@ mod unix {
             .stdout(Stdio::piped());
         #[cfg(target_os = "linux")]
         match app_dir(path) {
-            // An AppImage's web view is found from where it was started.
+            // An AppImage's libraries are found from where it was started.
             Some(dir) => {
                 command.envs(inside(dir, std::env::vars_os()));
             }
@@ -413,22 +393,13 @@ mod tests {
 
     #[test]
     fn only_listed_variables_are_passed() {
-        let given = [
-            "HOME",
-            "TEMP",
-            "LD_PRELOAD",
-            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        ];
+        let given = ["HOME", "TEMP", "LD_PRELOAD", "GTK_MODULES"];
         let vars = given
             .iter()
             .map(|n| (OsString::from(n), OsString::from("x")));
         let kept: Vec<_> = environment(vars).into_iter().map(|(n, _)| n).collect();
         assert!(!kept.iter().any(|n| n == "LD_PRELOAD"));
-        assert!(
-            !kept
-                .iter()
-                .any(|n| n.to_string_lossy().starts_with("WEBVIEW2"))
-        );
+        assert!(!kept.iter().any(|n| n == "GTK_MODULES"));
         let home = if cfg!(windows) { "TEMP" } else { "HOME" };
         assert!(kept.iter().any(|n| n == home), "{kept:?}");
     }
@@ -439,7 +410,7 @@ mod tests {
         let dir = Path::new("/tmp/.mount_x");
         let vars = [
             ("LD_LIBRARY_PATH", "/tmp/evil:/tmp/.mount_x/usr/lib"),
-            ("GTK_PATH", "/tmp/evil"),
+            ("GTK_PATH", "/tmp/.mount_x/usr/lib"),
             ("OTHER", "/tmp/.mount_x/a"),
         ];
         let kept = inside(dir, vars.iter().map(|(n, v)| ((*n).into(), (*v).into())));

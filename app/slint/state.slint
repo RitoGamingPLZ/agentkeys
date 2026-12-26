@@ -1,0 +1,137 @@
+// Everything the main window shows and everything it can say to the program.
+// The program sets the properties and answers the callbacks.
+
+import { Notice, Again, SecretRow, RoleRow, EventRow, GrantRow } from "types.slint";
+
+export global Ui {
+    // "", "problem", "new", "locked", "reset1", "reset2" or "app".
+    in-out property <string> screen;
+    in property <string> tab: "secrets";
+    in property <string> until;
+    in property <bool> paused;
+    in property <string> problem;
+    // macOS: its own font; elsewhere Inter.
+    in property <string> font: "Inter";
+
+    // The screens shown while the vault is not open.
+    in property <string> waiting;
+    in-out property <string> lock-error;
+    in-out property <bool> lock-busy;
+    callback retry;
+    // `true`: the two fields are to be emptied.
+    callback create(string, string) -> bool;
+    callback unlock(string);
+    callback reset;
+
+    callback show-tab(string);
+    // "add", "refresh", "pause" or "lock".
+    callback command(string);
+
+    in property <[Notice]> notices;
+    in property <[Again]> again;
+    // Bumped: every question box says again what is on screen.
+    in property <int> look;
+    // Questions: key, content height, visible height, width, scrolled by.
+    callback looked(string, length, length, length, length);
+    // key and "once", "window", "deny", "done", "add", "change", "accept",
+    // "dismiss", "new-tokens", "close-list" or "connect:<role>".
+    callback notice(string, string);
+
+    in property <[SecretRow]> secrets;
+    in property <[RoleRow]> roles;
+    in property <[EventRow]> events;
+    // The height of all rows with the headings, for a short list.
+    in property <length> list-height;
+    // Shown instead of an empty list.
+    in property <string> empty-title;
+    in property <string> empty-text;
+    in-out property <string> search;
+    callback searched;
+    // "secret", "role", or "secret-of-role" from a panel; and the name.
+    callback open(string, string);
+
+    // Settings.
+    in property <int> unlock-minutes;
+    in-out property <bool> autostart;
+    in property <string> folder;
+    in property <string> address;
+    in property <string> version;
+    in property <string> password-message;
+    in property <bool> password-bad;
+    in property <bool> password-busy;
+    callback stay(int);
+    callback set-autostart(bool);
+    callback change-password(string, string, string) -> bool;
+
+    // The side panel: "", "secret", "role", "add-role", "token" or "connect".
+    in-out property <string> panel;
+    in property <string> panel-title;
+    in-out property <string> panel-error;
+    in-out property <bool> panel-busy;
+    in-out property <bool> confirm;
+    callback close-panel;
+    callback save;
+    callback delete;
+}
+
+export global SecretForm {
+    in property <bool> is-new;
+    // Set when an agent asks for it.
+    in property <string> wanted;
+    in property <string> wanted-address;
+    in property <[string]> services;
+    in-out property <int> service;
+    in-out property <string> name;
+    in-out property <string> project;
+    in property <[string]> projects;
+    in-out property <string> value;
+    in property <bool> value-missing;
+    in-out property <string> address;
+    in-out property <string> description;
+    in-out property <string> paths;
+    in-out property <bool> always-ask;
+    in-out property <bool> more;
+    // Bearer, another header, user name and password, in the address.
+    in-out property <int> how;
+    in-out property <string> how-name;
+    in-out property <string> prefix;
+    // Fixed headers and form data.
+    in-out property <bool> advanced;
+    in-out property <string> headers;
+    in-out property <bool> form-data;
+    in property <[string]> used-by;
+    callback picked(int);
+}
+
+export global RoleForm {
+    in property <string> id;
+    in-out property <string> project;
+    in-out property <string> name;
+    in property <[string]> projects;
+    in-out property <bool> terminal;
+    in property <string> status;
+    in property <[GrantRow]> grants;
+    callback project-edited;
+    callback set-terminal(bool);
+    // Row, "read" or "write", and no, ask me or yes.
+    callback set-grant(int, bool, int);
+    // 0 to 4: reader, builder, careful, trusted, nothing.
+    callback set-all(int);
+    callback connect;
+}
+
+export global ConnectForm {
+    in property <[string]> agents;
+    in-out property <int> agent;
+    in property <string> hint;
+    in property <string> code;
+    in property <bool> ignore-file;
+    in property <string> warning;
+    in-out property <bool> copied;
+    // The `.env` file that takes the token and its line, for the agents
+    // whose settings read it from there.
+    in property <string> env-file;
+    in property <string> env-line;
+    in-out property <bool> line-copied;
+    callback picked;
+}

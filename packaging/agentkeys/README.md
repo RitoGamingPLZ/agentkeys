@@ -63,15 +63,16 @@ may reject an unsigned installer.
 ## Signing (not set up yet)
 
 - **Now:** Windows files are unsigned. The Mac app is ad-hoc signed
-  (`bundle.macOS.signingIdentity: "-"` in `app/tauri.conf.json`), which Apple
+  (`signing-identity = "-"` in `app/Cargo.toml`), which Apple
   silicon needs to run it at all. It is not notarized.
 - **macOS later:** an Apple Developer ID. Store `APPLE_CERTIFICATE`,
-  `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`,
-  `APPLE_PASSWORD` (app password) and `APPLE_TEAM_ID` as secrets, pass them as
-  `env` to the step "Build (macOS)" in `app-release.yml`, and remove the
-  `signingIdentity` line. Then remove the `caveats` text in `render.sh`.
+  `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD` (app password)
+  and `APPLE_TEAM_ID` as secrets, pass them as `env` to the step
+  "Build (macOS)" in `app-release.yml`, and set `signing-identity` to the
+  certificate's name. Then remove the `caveats` text in `render.sh`.
 - **Windows later:** a code signing certificate or a signing service. Set
-  `bundle.windows.signCommand` in `app/tauri.conf.json` and give the step
+  `sign-command` under `[package.metadata.packager.windows]` in
+  `app/Cargo.toml` and give the step
   "Build (Windows)" what the command needs.
 - Put the secrets in a GitHub environment that only `main` can use.
 - Then update the Install text in both READMEs.

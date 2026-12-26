@@ -78,21 +78,22 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
-      - name: Linux deps (Tauri, and a desktop for the smoke test)
+      - name: Linux deps (the screens, and a desktop for the smoke test)
         if: runner.os == 'Linux'
         run: >-
           sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y
-          libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
-          libxdo-dev libssl-dev libdbus-1-dev pkg-config libxkbcommon-x11-0
+          libfontconfig1-dev libdbus-1-dev pkg-config
+          libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0
+          libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
           xvfb xauth dbus dbus-x11 gnome-keyring
       - run: cargo fmt --manifest-path app/Cargo.toml -- --check
       - run: cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path app/Cargo.toml
       - run: cargo build --locked --release --manifest-path app/Cargo.toml
-      - name: The core loads no web view
+      - name: No program loads a web view
         if: runner.os != 'Windows'
         run: python3 packaging/agentkeys/linked.py app/target/release
-      - name: The core loads no web view (Windows)
+      - name: No program loads a web view (Windows)
         if: runner.os == 'Windows'
         run: python packaging/agentkeys/linked.py app/target/release
       - name: Smoke test (Linux)
@@ -132,25 +133,6 @@ jobs:
           cargo-deny --manifest-path app/Cargo.toml --config deny.toml check advisories
           cargo audit
 
-  # Headless browser checks for the main window UI (no screenshots).
-  ui:
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
-        with:
-          node-version: 22
-      - name: Install puppeteer-core and run UI checks
-        run: |
-          mkdir -p /tmp/ui-deps
-          npm --prefix /tmp/ui-deps install --no-save puppeteer-core
-          chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
-          NODE_PATH=/tmp/ui-deps/node_modules CHROMIUM="$chrome" NO_SHOTS=1 node app/ui-dev/check.js
-
   # Install scripts and packaging files.
   scripts:
     runs-on: ubuntu-24.04
@@ -162,7 +144,7 @@ jobs:
       - run: shellcheck install.sh install-agentkeys.sh scripts/check.sh packaging/*.sh packaging/agentkeys/*.sh
       - run: sh packaging/agentkeys/test-install.sh
       - run: ruby -c Casks/agentkeys.rb
-      - run: jq empty bucket/agentkeys.json app/tauri.conf.json .claude-plugin/marketplace.json plugins/agentkeys/.claude-plugin/plugin.json
+      - run: jq empty bucket/agentkeys.json .claude-plugin/marketplace.json plugins/agentkeys/.claude-plugin/plugin.json
       - name: PowerShell scripts
         shell: pwsh
         run: |

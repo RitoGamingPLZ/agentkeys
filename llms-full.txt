@@ -21,7 +21,7 @@ When developers run multiple AI coding agents across side projects (for example 
 ## Architecture and measured footprint (Linux x64)
 
 - `agentkeys` (core): tray (`ksni` / `tray-icon` + `muda`), `agentkeys-broker`, local HTTP MCP server, vault, audit DB. Links no web view library. Idle private memory: **6.2 MB** on Linux (Docker).
-- `agentkeys-window` (main UI): Tauri 2 window, spawned only while open and destroyed on close.
+- `agentkeys-window` (main UI): Slint software renderer (~15 MB private), spawned only while open and ended on close.
 - `agentkeys-ask` (approval & unlock popup): Slint 1.19 software renderer (~13.1 MB PSS / 12.0 MB private, ~30 ms first frame on Linux Xvfb vs ~262 MB PSS / ~400 ms for a web view popup).
 - `agentkeys-cli` (headless CLI, Apache-2.0): shares `agentkeys-broker` directly for SSH, WSL, and Linux servers, with `agentkeys.lock` coordination against the desktop core.
 
@@ -65,7 +65,7 @@ Claude Code plugin:
 1. Read `AGENTS.md` and `CLAUDE.md` first.
 2. Pick an open issue labeled `good first issue` or `help wanted` at https://github.com/RitoGamingPLZ/agentkeys/issues.
 3. Respect the licence boundary: never move code from `app/` (GPL-3.0-only) into `core/`, `src/`, `broker/`, or `cli/` (Apache-2.0).
-4. Run `sh scripts/check.sh` (plus `NO_SHOTS=1 node app/ui-dev/check.js` for UI or `fakecore.py check` for `agentkeys-ask`).
+4. Run `sh scripts/check.sh` (plus `fakecore.py check` for `agentkeys-ask`).
 5. Never expose secret values, passwords, or role tokens in logs, errors, tests, or CLI arguments.
 6. Avoid em dashes in UI copy and docs; use Conventional Commits.
 

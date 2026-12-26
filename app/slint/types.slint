@@ -1,0 +1,63 @@
+// What the program hands to the main window.
+
+export struct Notice {
+    key: string,
+    // "failure", "problem", "paused", "port", "outside", "reconnect",
+    // "call" or "access".
+    kind: string,
+    text: string,
+    asker: string,
+    secret: string,
+    summary: string,
+    // The data of a call, or the reason an agent gave.
+    data: string,
+    has-data: bool,
+    data-cut: bool,
+    minutes: int,
+    scope-line: string,
+    countdown: string,
+    in-terminal: bool,
+    has-role: bool,
+    seen: bool,
+    allow: bool,
+    sent: bool,
+}
+
+export struct Again {
+    id: string,
+    done: bool,
+}
+
+export struct SecretRow {
+    name: string,
+    description: string,
+    no-value: bool,
+    always-ask: bool,
+    scope: string,
+    address: string,
+    used-by: string,
+}
+
+export struct RoleRow {
+    id: string,
+    name: string,
+    project: string,
+    access: string,
+    terminal: bool,
+}
+
+export struct EventRow {
+    time: string,
+    role: string,
+    client: string,
+    secret: string,
+    call: string,
+    decision: string,
+}
+
+export struct GrantRow {
+    name: string,
+    always-ask: bool,
+    read: int,
+    write: int,
+}

@@ -10,7 +10,7 @@ description = "Which agent may use which secret: a tray app for one person's API
 # programs and must link no web view (packaging/agentkeys/linked.py).
 default-run = "agentkeys"
 
-# A workspace of its own: the CLI and the broker build without a web view.
+# A workspace of its own: the CLI and the broker build without the screens.
 [workspace]
 
 [lib]
@@ -30,8 +30,8 @@ name = "agentkeys-ask"
 path = "src/ask/main.rs"
 
 [build-dependencies]
+embed-resource = "3"
 slint-build = "1.19"
-tauri-build = { version = "2", features = [] }
 
 [dependencies]
 agentkeys-broker = { path = "../broker" }
@@ -43,15 +43,9 @@ png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "accessibility", "unstable-winit-030"] }
-tauri = { version = "2", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time", "io-util"] }
 tracing = "0.1"
 zeroize = { version = "1", features = ["serde"] }
-
-[features]
-default = ["custom-protocol"]
-# Serve the built-in screens, not a development server.
-custom-protocol = ["tauri/custom-protocol"]
 
 [profile.release]
 strip = true
@@ -97,3 +91,64 @@ windows-sys = { version = "0.61", features = [
 # The question window (`src/ask/`) on X11.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb"] }
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+i-slint-core = { version = "=1.19.1", default-features = false, features = ["std"] }
+
+# The installers: `cargo packager --release` (cargo-packager 0.11.8, see
+# .github/workflows/app-release.yml), after THIRD-PARTY.txt was written here.
+# The names here are what an installed copy is found by; do not change them.
+[package.metadata.packager]
+product-name = "agentkeys"
+identifier = "dev.agentkeys.app"
+publisher = "agentkeys"
+authors = ["agentkeys"]
+long-description = "Which agent may use which secret"
+description = "Which agent may use which secret"
+category = "DeveloperTool"
+icons = ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico"]
+resources = [
+    { src = "LICENSE", target = "LICENSE.txt" },
+    { src = "THIRD-PARTY.txt", target = "THIRD-PARTY.txt" },
+]
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+template = "../packaging/agentkeys/installer.nsi"
+
+[package.metadata.packager.macos]
+signing-identity = "-"
+minimum-system-version = "11.0"
+# A tray app: no Dock icon, also not for the window programs inside.
+background-app = true
+
+# The libraries the programs load while they run; `readelf` does not show
+# them.
+[package.metadata.packager.deb]
+desktop-template = "../packaging/agentkeys/agentkeys.desktop"
+depends = [
+    "libc6",
+    "libfontconfig1",
+    "libgcc-s1",
+    "libx11-6",
+    "libx11-xcb1",
+    "libxcb1",
+    "libxcursor1",
+    "libxi6",
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libxrandr2",
+    "libwayland-client0",
+    "libwayland-cursor0",
+]
+
+# Libraries a desktop may lack. linuxdeploy adds what the programs link.
+[package.metadata.packager.appimage]
+# The desktop's own: newer than the one built here, and part of Wayland.
+excluded-libraries = ["libwayland-client.so*"]
+
+[package.metadata.packager.appimage.files]
+"/usr/lib/x86_64-linux-gnu/libxkbcommon.so.0" = "usr/lib/libxkbcommon.so.0"
+"/usr/lib/x86_64-linux-gnu/libxkbcommon-x11.so.0" = "usr/lib/libxkbcommon-x11.so.0"
+"/usr/lib/x86_64-linux-gnu/libwayland-cursor.so.0" = "usr/lib/libwayland-cursor.so.0"

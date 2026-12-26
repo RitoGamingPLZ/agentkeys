@@ -5,9 +5,9 @@ Contributions from both humans and AI coding agents are welcome. Read [AGENTS.md
 ## Prerequisites
 
 - **Rust** 1.94.1+ (see `rust-toolchain.toml`)
-- **Desktop app builds (`app/`):** [Tauri system prerequisites](https://tauri.app/start/prerequisites/) plus `libxkbcommon-x11-0` and `libfontconfig1` on Linux.
+- **Desktop app builds (`app/`):** on Linux `libfontconfig1-dev`, `libdbus-1-dev`, `pkg-config` and `libxkbcommon-x11-0`.
 - **Root workspace (`core/`, `src/`, `broker/`, `cli/`):** no web view or GTK packages needed (only `libdbus-1-dev` and `pkg-config` on Linux for Secret Service).
-- **Optional checks:** `cargo-deny`, `shellcheck`, `jq`, `ruby`, `python3`, Node 22 + `puppeteer-core` + Chromium (for `app/ui-dev/check.js`), `xvfb` + `openbox` + `xdotool` + ImageMagick + `x11-utils` (for `app/ask-ui/dev/fakecore.py`).
+- **Optional checks:** `cargo-deny`, `shellcheck`, `jq`, `ruby`, `python3`, `xvfb` + `openbox` + `xdotool` + ImageMagick + `x11-utils` (for `app/slint/dev/`).
 
 ## Licence boundary
 
@@ -26,18 +26,20 @@ Contributions from both humans and AI coding agents are welcome. Read [AGENTS.md
 sh scripts/check.sh
 ```
 
-For UI changes in `app/ui/`:
+For changes to the main window (`app/slint/`, `app/src/window/`), `cargo test`
+clicks through it without a screen. For pictures of every screen, light and
+dark:
 
 ```sh
-node app/ui-dev/serve.js               # preview at http://127.0.0.1:8080/index.html?s=filled
-NODE_PATH=<node_modules> node app/ui-dev/check.js
+cargo build --locked --manifest-path app/Cargo.toml
+xvfb-run -a sh -c 'openbox & sleep 1; cd app/slint/dev && python3 fakemain.py shots ../../target/debug/agentkeys-window /tmp/shots'
 ```
 
-For native popup changes in `app/src/ask/` or `app/ask-ui/`:
+For popup changes in `app/src/ask/` or `app/slint/ask.slint`:
 
 ```sh
 cargo build --locked --release --manifest-path app/Cargo.toml --bin agentkeys-ask
-xvfb-run -a sh -c 'openbox & sleep 1; python3 app/ask-ui/dev/fakecore.py check app/target/release/agentkeys-ask'
+xvfb-run -a sh -c 'openbox & sleep 1; python3 app/slint/dev/fakecore.py check app/target/release/agentkeys-ask'
 ```
 
 For headless CLI changes in `cli/`:
@@ -51,7 +53,7 @@ cargo run -p agentkeys-cli -- --help
 
 - Never print, log, or commit API keys, passwords, role tokens, or request bodies.
 - Never accept passwords from argv or piped stdin.
-- Keep `agentkeys` and `agentkeys-ask` free of web view libraries (`python3 packaging/agentkeys/linked.py app/target/release`).
+- Keep every program free of web view libraries (`python3 packaging/agentkeys/linked.py app/target/release`).
 - Follow plain short English in UI copy and docs (avoid em dashes).
 
 ## Reporting security issues

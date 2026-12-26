@@ -183,7 +183,7 @@ Closing the window leaves only the small background core and its tray icon.
 - Someone who can write your credential store and settings file can put back an
   older pair of both.
 - While you type the password, and while agentkeys is unlocked, the password and
-  keys may stay in the memory of the app or its web view, in swap, in the
+  keys may stay in the memory of the app, in swap, in the
   hibernation file or in a crash dump.
 - agentkeys removes the key from what an API sends back, but misses it if the
   API splits, cuts or changes it.
@@ -214,11 +214,20 @@ Closing the window leaves only the small background core and its tray icon.
 
 ## Build from source
 
-Needs Rust and [Tauri's system packages](https://tauri.app/start/prerequisites/).
+Needs Rust. On Linux also `libfontconfig1-dev`, `libdbus-1-dev` and
+`pkg-config`, and to run it `libxkbcommon-x11-0`.
 
 ```bash
 cargo build --release --manifest-path app/Cargo.toml
 ```
+
+The installers are made by [cargo-packager](https://crates.io/crates/cargo-packager)
+0.11.8, set up in `app/Cargo.toml`; the steps are in
+`.github/workflows/app-release.yml`.
+
+The screens are drawn by [Slint](https://slint.dev) (`app/slint/`) with the
+software renderer. `app/slint/dev/` has a made-up core to see them and check
+them without the app.
 
 Releases, signing and package managers:
 [packaging/agentkeys/README.md](../packaging/agentkeys/README.md).

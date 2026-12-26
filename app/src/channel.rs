@@ -451,11 +451,6 @@ impl Client {
         self.send(command.name(), &ArgsOf(command))
     }
 
-    /// For the web view's calls: the core checks them.
-    pub fn call_raw(&self, command: &str, args: &Value) -> Result<Value, String> {
-        self.send(command, args)
-    }
-
     fn send(&self, cmd: &str, args: &impl Serialize) -> Result<Value, String> {
         #[derive(Serialize)]
         struct Request<'a, A> {

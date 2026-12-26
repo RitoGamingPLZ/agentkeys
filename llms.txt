@@ -9,7 +9,7 @@
 - **Zero credential leakage:** secret values never enter LLM context, transcripts, tool descriptions, logs, or audit rows. Echoed keys in API responses are scrubbed.
 - **Scoped least privilege:** separate read (`GET`/`HEAD`) and change (`POST`/`PUT`/`PATCH`/`DELETE`) grants per role and project, plus optional path regex allow-lists and `always_ask`.
 - **Smooth human-in-the-loop approvals:** supports MCP form elicitation inside agent terminals (Claude Code, Codex, T3 Code) and a fast native Slint popup (`agentkeys-ask`), plus `request_access` when a role lacks a key.
-- **Lightweight and local:** no Docker, no cloud account, no telemetry, no auto-update. `agentkeys` (core) and `agentkeys-ask` link zero web view libraries.
+- **Lightweight and local:** no Docker, no cloud account, no telemetry, no auto-update. no program of the app links a web view.
 - **Works everywhere:** Windows x64, macOS arm64, and Linux x64, both as a desktop tray app and a headless CLI (`agentkeys-cli`).
 
 ## Docs

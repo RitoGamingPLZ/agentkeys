@@ -24,7 +24,7 @@ Fork of [mcp-warden](https://github.com/ermoluk/mcp-warden) (Apache-2.0). The de
   Encrypted OS Credential Store (Argon2id + ChaCha20-Poly1305) + audit.db
 ```
 
-- **Tiny always-running core:** no web view linked into `agentkeys` or `agentkeys-ask` (verified in CI by `packaging/agentkeys/linked.py`). On Linux, the idle core uses ~6.2 MB private memory; the native Slint popup uses ~13 MB and opens in ~30 ms.
+- **Tiny always-running core:** no web view anywhere (verified in CI by `packaging/agentkeys/linked.py`). On Linux, the idle core uses ~6.2 MB private memory; the popup uses ~13 MB and opens in ~30 ms, and the main window uses ~15 MB while open.
 - **Role-based scopes:** global or per-project secrets, separate read (`GET`/`HEAD`) and change (`POST`/`PUT`/`PATCH`/`DELETE`) levels (`off`, `ask`, `allow`).
 - **Dual approval paths:** native `agentkeys-ask` popup or inline in the agent's own terminal via MCP elicitation (disabled per role or per secret with `always_ask`).
 - **Zero keys in context:** `get_secret_for_env` stays off. Echoed credentials are redacted from responses. Passwords live only in the app window or masked TTY prompt.

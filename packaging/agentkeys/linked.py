@@ -1,12 +1,13 @@
 """python linked.py <folder of the built programs>
 
-Fails if `agentkeys`, the program that always runs, would load a web view. It
-also fails if this cannot be seen in `agentkeys-window`, so that the check does
-not go blind.
+Fails if one of the three programs would load a web view or GTK: the screens
+are drawn by the programs themselves, and nothing of that may come back.
 """
 import os
 import subprocess
 import sys
+
+PROGRAMS = ("agentkeys", "agentkeys-window", "agentkeys-ask")
 
 
 def web_view(path):
@@ -29,13 +30,11 @@ def web_view(path):
 def main():
     folder = sys.argv[1]
     exe = ".exe" if os.name == "nt" else ""
-    for name in ("agentkeys", "agentkeys-ask"):
+    for name in PROGRAMS:
         bad = web_view(os.path.join(folder, name + exe))
         if bad:
             raise SystemExit(f"FAIL: {name} uses {', '.join(bad)}")
-    if not web_view(os.path.join(folder, "agentkeys-window" + exe)):
-        raise SystemExit("FAIL: the check sees no web view in the window program")
-    print("ok: the core and popup load no web view")
+    print("ok: no program loads a web view or GTK")
 
 
 if __name__ == "__main__":

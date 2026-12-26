@@ -37,10 +37,10 @@ what it does. The layers:
   under the service name `agentkeys`.
 - `app/`: the desktop app, a workspace of its own with three binaries talking
   over stdin/stdout pipes (`app/src/channel.rs`): `agentkeys` (the core: tray,
-  broker, local server, no web view), `agentkeys-window` (Tauri main window,
-  plain HTML/CSS/JS in `app/ui/` with no build step), and `agentkeys-ask`
-  (Slint software-rendered approval and unlock popup in `app/src/ask/` and
-  `app/ask-ui/`).
+  broker, local server, no web view), `agentkeys-window` (the main window) and
+  `agentkeys-ask` (the approval and unlock popup). Both are Slint with the
+  software renderer: `app/slint/`, `app/src/window/`, `app/src/ask/`, and
+  what they share in `app/src/shared/`.
 
 Licences: `app/` is GPL-3.0-only (`app/LICENSE`), all the rest Apache-2.0.
 Never move code from `app/` into the other crates.
@@ -91,8 +91,7 @@ win for `broker/` and `app/`):
   `remote`, `aws`), so that only what agentkeys uses is linked. The app stays
   small and idle: nothing polls, and only `app/src/windows.rs` tells the
   windows of a change.
-- The app removes the variables that open its web view to other programs, and
-  opens no window under a WebView2 policy that does.
+- No web view and no GTK in any program of the app.
 - `cargo test --workspace` covers `core/`, `src/` and `broker/`. The app is
   checked with `cargo clippy --manifest-path app/Cargo.toml`.
 

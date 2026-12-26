@@ -4,13 +4,17 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "../shared/mod.rs"]
+mod shared;
+
 mod logic;
 mod platform;
-mod wipe;
 
 use agentkeys_channel::{Answer, Client, Event, Hidden, Pending, PendingKind, Window};
 use chrono::Utc;
-use logic::{Change, Gate, Queue};
+use logic::{Change, Queue};
+use shared::gate::{self, Gate};
+use shared::{text, wipe};
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
@@ -18,7 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-slint::include_modules!();
+include!(env!("SLINT_ASK"));
 
 #[global_allocator]
 static MEMORY: wipe::Wiping = wipe::Wiping;
@@ -112,7 +116,7 @@ impl App {
         ui.set_error("".into());
         ui.set_countdown("".into());
         ui.set_busy(false);
-        ui.set_asker(logic::asker(q).into());
+        ui.set_asker(text::asker(q).into());
         match &q.kind {
             PendingKind::Call {
                 secret,
@@ -123,17 +127,17 @@ impl App {
                 window_scope,
                 ..
             } => {
-                ui.set_heading(format!("Use {}?", logic::line(secret)).into());
-                ui.set_summary(logic::block(summary).into());
+                ui.set_heading(format!("Use {}?", text::line(secret)).into());
+                ui.set_summary(text::block(summary).into());
                 ui.set_has_data(data.is_some());
-                ui.set_payload(logic::block(data.as_deref().unwrap_or("")).into());
+                ui.set_payload(text::block(data.as_deref().unwrap_or("")).into());
                 ui.set_data_cut(*data_cut);
                 let offered = window_seconds.filter(|s| *s > 0);
-                ui.set_minutes(offered.map_or(0, |s| logic::minutes(s) as i32));
+                ui.set_minutes(offered.map_or(0, |s| text::minutes(s) as i32));
                 ui.set_scope_line(
                     offered
                         .map_or(String::new(), |s| {
-                            logic::scope_line(s, *window_scope, secret)
+                            text::scope_line(s, *window_scope, secret)
                         })
                         .into(),
                 );
@@ -144,9 +148,9 @@ impl App {
                 reason,
                 url,
             } => {
-                ui.set_heading(format!("Access to {}?", logic::line(service)).into());
-                ui.set_summary(logic::block(url.as_deref().unwrap_or("")).into());
-                ui.set_payload(logic::block(reason).into());
+                ui.set_heading(format!("Access to {}?", text::line(service)).into());
+                ui.set_summary(text::block(url.as_deref().unwrap_or("")).into());
+                ui.set_payload(text::block(reason).into());
                 ui.set_kind("access".into());
             }
             PendingKind::Unlock { .. } => {
@@ -160,7 +164,7 @@ impl App {
     /// The lines that may change while a question is on screen.
     fn put_changing(&self, ui: &Ask) {
         let Some(q) = &self.queue.shown else { return };
-        ui.set_asker(logic::asker(q).into());
+        ui.set_asker(text::asker(q).into());
         match q.kind {
             PendingKind::Call { in_terminal, .. } => ui.set_in_terminal(in_terminal),
             PendingKind::Access { .. } => {}
@@ -178,7 +182,7 @@ impl App {
         };
         ui.set_countdown(
             expires
-                .map_or(String::new(), |at| logic::countdown(at, Utc::now()))
+                .map_or(String::new(), |at| text::countdown(at, Utc::now()))
                 .into(),
         );
     }
@@ -247,7 +251,7 @@ impl App {
         // The last word is the gate's, with what is on screen at this moment.
         self.look(ui);
         let Some(q) = &self.queue.shown else { return };
-        if self.busy || !logic::may_answer(&q.kind, answer, &self.gate, Instant::now()) {
+        if self.busy || !gate::may_answer(&q.kind, answer, &self.gate, Instant::now()) {
             return;
         }
         let id = q.id;
@@ -263,7 +267,7 @@ impl App {
                     app.busy = false;
                     ui.set_busy(false);
                     if let Err(why) = said {
-                        ui.set_error(logic::line(&why).into());
+                        ui.set_error(text::line(&why).into());
                         return;
                     }
                 }
@@ -289,7 +293,7 @@ impl App {
                 match said {
                     Ok(()) => app.refresh(),
                     Err(why) => {
-                        ui.set_error(logic::line(&why).into());
+                        ui.set_error(text::line(&why).into());
                         ui.invoke_focus_password();
                     }
                 }
@@ -415,7 +419,7 @@ fn run(core: Arc<Client>) -> Result<(), slint::PlatformError> {
     .with_winit_window_attributes_hook(platform::attributes)
     .select()?;
     let ui = Ask::new()?;
-    ui.set_mono(platform::mono_family().into());
+    ui.set_mono(shared::mono_family().into());
     // For pictures of both; the system's setting otherwise.
     for arg in std::env::args() {
         match arg.as_str() {

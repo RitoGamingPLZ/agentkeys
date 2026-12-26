@@ -1,5 +1,5 @@
 #!/bin/sh
-# Set the app's version for one build, without committing it. Tauri takes the
+# Set the app's version for one build, without committing it. The installers take the
 # version from app/Cargo.toml; the lockfile is kept in step so that
 # `--locked` still works. Usage: set-version.sh 0.1.42
 set -eu
