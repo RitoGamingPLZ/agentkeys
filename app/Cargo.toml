@@ -15,14 +15,15 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 agentkeys-broker = { path = "../broker" }
-mcp-warden = { path = ".." }
-mcp-warden-core = { path = "../core" }
+mcp-warden = { path = "..", default-features = false }
+mcp-warden-core = { path = "../core", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", default-features = false, features = ["tray-icon", "wry", "compression", "common-controls-v6", "x11", "dbus"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["net", "sync", "time"] }
+tracing = "0.1"
 
 [features]
 default = ["custom-protocol"]
@@ -31,7 +32,7 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [profile.release]
 strip = true
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 opt-level = "s"
 panic = "abort"
@@ -42,6 +43,10 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# The allocator settings of `src/main.rs`.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
 
 # The registry policies and the message box of `src/guard.rs`.
 [target.'cfg(windows)'.dependencies]

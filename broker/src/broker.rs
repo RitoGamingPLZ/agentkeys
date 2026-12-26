@@ -31,6 +31,13 @@ const PORT_TAKEN: &str = "port-taken";
 /// Where each question of the audit log was answered: `<event> <app|terminal>`
 /// lines. Beside the log, so that mcp-warden's records stay as they are.
 const ANSWERS: &str = "answered";
+/// Above this size the file is cut to its newest lines, which still cover
+/// every question of the activity list.
+const ANSWERS_BYTES: u64 = 16 * 1024;
+const ANSWERS_KEPT: usize = 500;
+/// The longest sleep while a deadline is ahead: a timer does not run while
+/// the computer sleeps, and the clock can be set.
+const RECHECK: Duration = Duration::from_secs(30);
 /// The settings as they were when the person reset the password here.
 const RESET: &str = "vault/reset";
 /// How long unlocking may be chosen to last, and what it lasts if nothing
@@ -57,6 +64,11 @@ pub struct Broker {
     /// The file is not what this app last saved. Agents get nothing until
     /// the person accepts it.
     changed_outside: AtomicBool,
+    /// Whether a value is stored, by entry name, so that the screens do not
+    /// ask the credential store again and again. Forgotten on every change.
+    stored: Mutex<HashMap<String, bool>>,
+    /// Held over a write of the `answered` file.
+    noting: Mutex<()>,
 }
 
 impl Broker {
@@ -97,6 +109,8 @@ impl Broker {
             changing: Mutex::new(()),
             paused: AtomicBool::new(dir.join(PAUSED).exists()),
             changed_outside: AtomicBool::new(!ours),
+            stored: Mutex::default(),
+            noting: Mutex::default(),
         })
     }
 
@@ -134,6 +148,7 @@ impl Broker {
         self.save(book)?;
         self.changed_outside.store(false, Ordering::SeqCst);
         self.finish_password_change();
+        self.notify();
         Ok(roles)
     }
 
@@ -149,6 +164,7 @@ impl Broker {
             self.paused.store(true, Ordering::SeqCst);
             self.epoch.fetch_add(1, Ordering::SeqCst);
             self.approvals.deny_all(None);
+            self.notify();
             return std::fs::write(marker, "").map_err(WardenError::Io);
         }
         self.require_unlocked()?;
@@ -156,7 +172,14 @@ impl Broker {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(WardenError::Io(e)),
             _ => self.paused.store(false, Ordering::SeqCst),
         }
+        self.notify();
         Ok(())
+    }
+
+    /// Say that something the windows or the tray show may be different.
+    /// Every change does this itself.
+    pub fn notify(&self) {
+        self.approvals.bump();
     }
 
     /// Whether agents get anything at all right now.
@@ -257,14 +280,28 @@ impl Broker {
     }
 
     /// Whether the value of `secret` is stored under its present settings.
-    /// `false` after a reset, or after its settings were changed outside.
-    pub fn has_value(&self, secret: &SecretEntry) -> bool {
-        self.vault.has(&secret.keychain_name()).unwrap_or(false)
+    /// `false` after a reset, or after its settings were changed outside. An
+    /// error: the credential store did not say.
+    pub fn has_value(&self, secret: &SecretEntry) -> Result<bool> {
+        let name = secret.keychain_name();
+        // Held while the store is read, so that a change forgets it after.
+        let mut stored = self.stored.lock().unwrap();
+        if let Some(has) = stored.get(&name) {
+            return Ok(*has);
+        }
+        let has = self.vault.has(&name)?;
+        stored.insert(name, has);
+        Ok(has)
+    }
+
+    fn forget_stored(&self) {
+        self.stored.lock().unwrap().clear();
     }
 
     fn unlocked(&self) {
+        self.forget_stored();
         self.approvals.resolve_unlock();
-        self.approvals.bump();
+        self.notify();
     }
 
     /// Forget the vault key, deny the calls that wait for an answer and end
@@ -283,14 +320,31 @@ impl Broker {
         }
     }
 
-    /// Lock at the deadline, also when nothing else is happening. By polling,
-    /// because a timer does not run while the computer sleeps.
+    /// Lock at the deadline, and drop old access requests, also when nothing
+    /// else is happening. With neither ahead it sleeps until something
+    /// changes.
     pub async fn watch_expiry(self: Arc<Self>) {
+        let mut changed = self.approvals.subscribe();
         loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
             self.expire();
             // So that the tray and the windows hear of an expired request.
             self.approvals.prune(chrono::Utc::now());
+            let due = [self.vault.remaining(), self.approvals.next_expiry()]
+                .into_iter()
+                .flatten()
+                .min();
+            let ended = match due {
+                None => changed.changed().await.is_err(),
+                Some(due) => {
+                    let due = due.clamp(Duration::from_millis(10), RECHECK);
+                    tokio::time::timeout(due, changed.changed())
+                        .await
+                        .is_ok_and(|seen| seen.is_err())
+                }
+            };
+            if ended {
+                return;
+            }
         }
     }
 
@@ -385,13 +439,17 @@ impl Broker {
         if let Err(e) = std::fs::write(self.dir.join(PORT_TAKEN), "") {
             tracing::warn!("could not keep the warning about the port: {e}");
         }
+        self.notify();
     }
 
     pub fn dismiss_port_warning(&self) -> Result<()> {
         self.require_unlocked()?;
         match std::fs::remove_file(self.dir.join(PORT_TAKEN)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(WardenError::Io(e)),
-            _ => Ok(()),
+            _ => {
+                self.notify();
+                Ok(())
+            }
         }
     }
 
@@ -405,18 +463,43 @@ impl Broker {
         })?;
         self.vault.set_lifetime(self.unlock_time());
         self.expire();
+        self.notify();
         Ok(())
     }
 
     /// The way out of a forgotten password: delete every stored value and
-    /// the password. Settings and roles stay.
-    pub fn reset_vault(&self) -> Result<()> {
+    /// the password. Settings and roles stay, but every role gets a token
+    /// nobody has: whoever could not type the password may have written the
+    /// file. Returns the roles to connect again.
+    pub fn reset_vault(&self) -> Result<Vec<String>> {
         let _changing = self.changing.lock().unwrap();
         self.lock();
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.approvals.deny_unlock();
+        let done = self.reset();
+        self.forget_stored();
+        self.notify();
+        done
+    }
+
+    fn reset(&self) -> Result<Vec<String>> {
         for entry in self.entries() {
             self.kc.delete(&entry)?;
+        }
+        let mut book = self.book();
+        for role in &mut book.role {
+            role.token_sha256 = sha256(new_token()?.as_bytes());
+        }
+        let roles: Vec<String> = book.role.iter().map(Role::id).collect();
+        if !roles.is_empty() {
+            let raw = to_toml(&book)?;
+            self.write_file(&raw)?;
+            // Changed settings stay unaccepted.
+            if !self.changed_outside() {
+                self.stamp(&raw)?;
+            }
+            *self.raw.write().unwrap() = raw;
+            *self.book.write().unwrap() = book;
         }
         // So that the next password takes these settings as they are.
         if !self.changed_outside() {
@@ -424,8 +507,7 @@ impl Broker {
             self.kc.set(RESET, Secret::new(hash))?;
         }
         self.vault.destroy()?;
-        self.approvals.bump();
-        Ok(())
+        Ok(roles)
     }
 
     /// Answer a question from the app's window.
@@ -595,15 +677,26 @@ impl Broker {
             Source::App => "app",
             Source::Terminal => "terminal",
         };
-        let written = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(ANSWERS))
-            // One write, so that two sessions do not mix their lines.
-            .and_then(|mut f| f.write_all(format!("{event} {source}\n").as_bytes()));
-        if let Err(e) = written {
+        if let Err(e) = self.note(&format!("{event} {source}\n")) {
             tracing::warn!("could not note where a question was answered: {e}");
         }
+    }
+
+    fn note(&self, line: &str) -> std::io::Result<()> {
+        // So that nothing is added between reading and cutting.
+        let _noting = self.noting.lock().unwrap();
+        let path = self.dir.join(ANSWERS);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > ANSWERS_BYTES) {
+            let text = std::fs::read_to_string(&path)?;
+            let older = text.lines().count().saturating_sub(ANSWERS_KEPT);
+            let kept: String = text.split_inclusive('\n').skip(older).collect();
+            mcp_warden::fsutil::replace_atomic(&path, kept.as_bytes(), None)?;
+        }
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?
+            .write_all(line.as_bytes())
     }
 
     fn answers(&self) -> HashMap<i64, Source> {
@@ -673,7 +766,7 @@ impl Broker {
                     None
                 } else {
                     // A value that cannot be read cannot be put back either.
-                    Some(self.kc.get(&entry).ok().flatten())
+                    self.kc.get(&entry).ok()
                 };
                 self.kc.set(&entry, value)?;
                 undo.extend(before.map(|b| (entry, b)));
@@ -690,6 +783,7 @@ impl Broker {
                     tracing::warn!("could not restore a value after a failed change: {e}");
                 }
             }
+            self.forget_stored();
             return done;
         }
         for entry in stale {
@@ -697,21 +791,28 @@ impl Broker {
                 tracing::warn!("could not delete a value that is no longer used: {e}");
             }
         }
+        self.forget_stored();
+        self.notify();
         Ok(())
     }
 
+    fn write_file(&self, raw: &str) -> Result<()> {
+        mcp_warden::fsutil::replace_atomic(&self.dir.join(FILE), raw.as_bytes(), None)
+            .map_err(WardenError::Io)
+    }
+
+    /// Note in the credential store that this app saved `raw`.
+    fn stamp(&self, raw: &str) -> Result<()> {
+        let hash = sha256(raw.as_bytes());
+        stamp::record(self.kc.as_ref(), STAMP, &hash, &self.scope)
+    }
+
     fn save(&self, book: Book) -> Result<()> {
-        let raw = toml::to_string_pretty(&book).map_err(|e| WardenError::Config(e.to_string()))?;
+        let raw = to_toml(&book)?;
         // Before the file: without the key nothing is written.
         let signature = self.vault.sign(raw.as_bytes())?;
-        mcp_warden::fsutil::replace_atomic(&self.dir.join(FILE), raw.as_bytes(), None)
-            .map_err(WardenError::Io)?;
-        stamp::record(
-            self.kc.as_ref(),
-            STAMP,
-            &sha256(raw.as_bytes()),
-            &self.scope,
-        )?;
+        self.write_file(&raw)?;
+        self.stamp(&raw)?;
         self.vault.keep_signature(signature)?;
         *self.raw.write().unwrap() = raw;
         *self.book.write().unwrap() = book;
@@ -769,10 +870,11 @@ fn new_token() -> Result<String> {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&Sha256::digest(bytes))
+}
+
+fn to_toml(book: &Book) -> Result<String> {
+    toml::to_string_pretty(book).map_err(|e| WardenError::Config(e.to_string()))
 }
 
 /// Says every value is there. `Book::validate` asks only whether one is: a
@@ -795,5 +897,24 @@ impl KeychainStore for Present {
 
     fn list_names(&self) -> Result<Vec<String>> {
         Ok(vec![])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcp_warden_core::keychain::memory::InMemoryKeychain;
+
+    #[test]
+    fn the_answered_file_keeps_the_newest_lines_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let broker = Broker::open(dir.path(), Arc::new(InMemoryKeychain::new())).unwrap();
+        for event in 0..5000 {
+            broker.answered(event, Source::Terminal);
+        }
+        let len = std::fs::metadata(dir.path().join(ANSWERS)).unwrap().len();
+        assert!(len < ANSWERS_BYTES + 100, "{len}");
+        let answers = broker.answers();
+        assert!((4800..5000).all(|event| answers.contains_key(&event)));
     }
 }

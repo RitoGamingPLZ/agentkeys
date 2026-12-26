@@ -92,6 +92,15 @@ impl Credential {
     /// `x-amz-security-token` headers; S3 also gets
     /// `x-amz-content-sha256`. Runs after every allow-list check and after
     /// the approval, like every credential use (invariant 3).
+    #[cfg(not(feature = "aws"))]
+    pub fn sign(&self, _: &mut reqwest::Request, _: std::time::SystemTime) -> Result<()> {
+        match self.auth {
+            Auth::AwsSigv4 { .. } => Err(WardenError::Validation("not built in".into())),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(feature = "aws")]
     pub fn sign(&self, request: &mut reqwest::Request, now: std::time::SystemTime) -> Result<()> {
         use aws_sigv4::http_request::{
             PayloadChecksumKind, SignableBody, SignableRequest, SigningSettings, sign,
@@ -243,6 +252,7 @@ mod tests {
 
     /// AWS's own test vector (aws-sig-v4-test-suite, `get-vanilla`): the
     /// signature must be exactly theirs.
+    #[cfg(feature = "aws")]
     #[test]
     fn sigv4_matches_the_aws_test_suite() {
         let kc = InMemoryKeychain::new();
@@ -275,6 +285,7 @@ mod tests {
         assert!(req.headers().get("x-amz-security-token").is_none());
     }
 
+    #[cfg(feature = "aws")]
     #[test]
     fn sigv4_sends_the_session_token_and_s3_payload_hash() {
         let kc = InMemoryKeychain::new();

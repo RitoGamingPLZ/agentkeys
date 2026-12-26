@@ -80,7 +80,13 @@ win for `broker/` and `app/`):
   address an agent suggests is never filled in for the person.
 - A settings file changed outside the app, or one that has no password and was
   not left by a reset, serves nobody until accepted; accepting replaces every
-  role token.
+  role token. So does a reset.
+- The log file (`agentkeys.log`) holds warnings of agentkeys and mcp-warden
+  only, never a value, token, password or what a call sent.
+- The app and the broker build mcp-warden without its default features (`cli`,
+  `remote`, `aws`), so that only what agentkeys uses is linked. The app stays
+  small and idle: nothing polls, and only `app/src/windows.rs` tells the
+  windows of a change.
 - The app removes the variables that open its web view to other programs, and
   opens no window under a WebView2 policy that does.
 - `cargo test --workspace` covers `core/`, `src/` and `broker/`. The app is

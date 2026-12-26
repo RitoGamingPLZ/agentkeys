@@ -399,6 +399,7 @@ pub fn audit_text(db: &std::path::Path) -> String {
     rows.map(|r| r.unwrap()).collect::<Vec<_>>().join("\n")
 }
 
+#[cfg(feature = "cli")]
 /// Collect what `tracing` writes while the returned guard lives, to check
 /// what would reach stderr: through the server's own filter
 /// (`logging::filter`), with the most `RUST_LOG` can ask for (`trace`).
@@ -406,6 +407,7 @@ pub fn capture_logs() -> (CapturedLogs, tracing::subscriber::DefaultGuard) {
     capture_logs_with("trace")
 }
 
+#[cfg(feature = "cli")]
 /// [`capture_logs`] with `rust_log` as the value of `RUST_LOG`.
 pub fn capture_logs_with(rust_log: &str) -> (CapturedLogs, tracing::subscriber::DefaultGuard) {
     use tracing_subscriber::layer::{Layer, SubscriberExt};

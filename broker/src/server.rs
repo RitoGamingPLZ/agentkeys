@@ -5,6 +5,7 @@
 //! token cannot be continued with another's.
 
 use crate::approvals::{AskPerson, CALLER, Caller, Note, Windowed, Windows, shown_data};
+use crate::book::MAX_ANSWER_BYTES;
 use crate::broker::{Broker, RolePresets};
 use crate::vault::VaultState;
 use axum::Router;
@@ -33,11 +34,15 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::sync::watch;
 
 pub const DEFAULT_PORT: u16 = 47321;
 
 /// An agent may sit idle for most of a day and then carry on.
 const SESSION_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// What a session of a gone token still has to send.
+const LAST_ANSWERS: Duration = Duration::from_secs(1);
 
 /// The most sessions of one role. Opening one more ends the one idle longest.
 const MAX_SESSIONS: usize = 20;
@@ -92,9 +97,20 @@ impl Service {
             used.drain(..extra).collect()
         };
         for old in over {
-            if let Err(e) = self.sessions.close_session(&old.as_str().into()).await {
-                tracing::warn!("could not end an idle session: {e}");
-            }
+            self.close(&old).await;
+        }
+    }
+
+    async fn end(&self) {
+        let all = std::mem::take(&mut *self.used.lock().unwrap());
+        for id in all {
+            self.close(&id).await;
+        }
+    }
+
+    async fn close(&self, id: &str) {
+        if let Err(e) = self.sessions.close_session(&id.into()).await {
+            tracing::warn!("could not end a session: {e}");
         }
     }
 }
@@ -119,12 +135,49 @@ pub async fn serve(broker: Arc<Broker>, listener: tokio::net::TcpListener) -> st
             "refusing to listen beyond this computer",
         ));
     }
+    let changed = broker.approvals.subscribe();
     let gate = Arc::new(Gate {
         broker,
         port: addr.port(),
         services: Mutex::default(),
     });
-    axum::serve(listener, Router::new().fallback(handle).with_state(gate)).await
+    let app = Router::new().fallback(handle).with_state(gate.clone());
+    // Small answers are sent at once, not held back for more.
+    let served = axum::serve(listener, app).tcp_nodelay(true);
+    tokio::select! {
+        ended = served.into_future() => ended,
+        () = end_old_sessions(&gate, changed) => Ok(()),
+    }
+}
+
+/// End the sessions of a service no request reaches any more, after the calls
+/// that wait in them were told no.
+fn end_soon(service: Arc<Service>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(LAST_ANSWERS).await;
+        service.end().await;
+    });
+}
+
+/// End the sessions of a role that is gone or has another token, at once and
+/// not only when the next request comes.
+async fn end_old_sessions(gate: &Gate, mut changed: watch::Receiver<u64>) {
+    while changed.changed().await.is_ok() {
+        let book = gate.broker.book();
+        let mut old = Vec::new();
+        gate.services.lock().unwrap().retain(|role, service| {
+            let current = book
+                .role(role)
+                .is_some_and(|r| r.token_sha256 == service.token_hash);
+            if !current {
+                old.push(service.clone());
+            }
+            current
+        });
+        for service in old {
+            end_soon(service);
+        }
+    }
 }
 
 async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
@@ -194,7 +247,7 @@ impl Gate {
         {
             return service.clone();
         }
-        // New role, or a new token: sessions of the old token end here.
+        // New role, or a new token: sessions of the old token end.
         let mut sessions = LocalSessionManager::default();
         sessions.session_config.keep_alive = Some(SESSION_IDLE);
         let sessions = Arc::new(sessions);
@@ -210,7 +263,9 @@ impl Gate {
             sessions,
             used: Mutex::default(),
         });
-        services.insert(role, service.clone());
+        if let Some(old) = services.insert(role, service.clone()) {
+            end_soon(old);
+        }
         service
     }
 }
@@ -427,15 +482,21 @@ async fn proxy(
         }
         // `<secret>`, `<secret>.read` or `<secret>.write`.
         let secret = args.preset_name.split('.').next().unwrap_or_default();
-        if !broker
-            .book()
-            .secret(secret)
-            .is_some_and(|s| broker.has_value(s))
-        {
-            return Err(refuse(format!(
-                "agentkeys has no value for the secret \"{secret}\"; the user must enter it \
-                 again in agentkeys"
-            )));
+        let entry = broker.book().secret(secret).cloned();
+        match entry.map(|s| broker.has_value(&s)).transpose() {
+            Ok(Some(true)) => {}
+            Ok(_) => {
+                return Err(refuse(format!(
+                    "agentkeys has no value for the secret \"{secret}\"; the user must enter \
+                     it again in agentkeys"
+                )));
+            }
+            Err(e) => {
+                return Err(refuse(format!(
+                    "agentkeys could not read the credential store of this computer ({e}); \
+                     nothing was sent"
+                )));
+            }
         }
         if broker.vault_state() == VaultState::Locked {
             waited = true;
@@ -463,6 +524,22 @@ async fn proxy(
     CALLER
         .scope(caller, server.proxy_http(Parameters(args)))
         .await
+        .map(|mut answer| {
+            // mcp-warden leaves out a body that is too large. Its words name
+            // a preset setting the agent does not know.
+            if let Some(notice) = &mut answer.0.notice
+                && notice.contains("max_response_bytes")
+            {
+                *notice = format!(
+                    "the answer is larger than {} KiB, so agentkeys left all of it out: \
+                     this is not an empty answer. The request was sent and got the status \
+                     shown here, so do not repeat a change. To read the data, ask for less \
+                     at a time, for example a smaller page.",
+                    MAX_ANSWER_BYTES / 1024
+                );
+            }
+            answer
+        })
         .into_call_tool_result()
 }
 

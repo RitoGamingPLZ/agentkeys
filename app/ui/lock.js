@@ -112,7 +112,7 @@ function resetFirst() {
   card("Reset agentkeys",
     h("p", {}, "Your password cannot be recovered. The only way back in is to reset."),
     h("p", {}, "A reset deletes ", h("b", {}, "all stored key values"), "."),
-    h("p", {}, "Names, addresses and roles stay. You must enter each key again."),
+    h("p", {}, "Names, addresses and roles stay. You must enter each key again, and connect your agents again: their old tokens stop working."),
     h("div", { className: "row end" }, back, h("span", { className: "grow" }),
       h("button", { type: "button", onclick: resetSecond }, "Continue")));
   back.focus();
@@ -123,7 +123,9 @@ function resetSecond() {
   const go = h("button", { type: "button", className: "destroy", disabled: true, onclick: async () => {
     go.disabled = true;
     try {
-      await invoke("reset_vault");
+      // Listed for connecting again once there is a password.
+      reconnected.clear();
+      reconnect = (await invoke("reset_vault")) ?? [];
       await refresh();
     } catch (e) {
       error.textContent = String(e);

@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, HashSet};
 const READ: [&str; 2] = ["GET", "HEAD"];
 const WRITE: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 
+/// The largest answer of an API an agent is given. Larger ones would stay in
+/// the app's memory for good, and fill the agent's context.
+pub const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
+
 /// How long "allow for 15 minutes" lasts.
 pub const WINDOW_SECONDS: u64 = 15 * 60;
 
@@ -118,10 +122,7 @@ impl SecretEntry {
             self.always_ask,
         ))
         .expect("strings and a boolean always serialise");
-        let hash: String = Sha256::digest(settings)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let hash = crate::hex(&Sha256::digest(settings));
         // '@' is in no secret's name.
         format!("secret/{}@{hash}", self.name)
     }
@@ -150,6 +151,7 @@ impl SecretEntry {
             "allowed_methods": methods,
             "approval": if auto { "auto" } else { "prompt" },
             "approval_window_seconds": (!self.always_ask).then_some(WINDOW_SECONDS),
+            "max_response_bytes": MAX_ANSWER_BYTES,
         }))
         .map_err(|e| WardenError::Config(e.to_string()))
     }

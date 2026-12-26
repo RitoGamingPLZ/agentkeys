@@ -165,7 +165,9 @@
     reset_vault: () => {
       db.vault = "new";
       db.password = null;
+      return db.roles.map((r) => r.id);
     },
+    pending: () => commands.overview().pending,
     save_secret: ({ entry, value, isNew }) => {
       open();
       if (!/^[a-z0-9._-]+$/i.test(entry.name)) fail("A name has letters, numbers, - . and _ only");
@@ -229,7 +231,7 @@
     retry: () => {},
     show_main: () => {},
   };
-  const silent = new Set(["overview", "activity", "show_main"]);
+  const silent = new Set(["overview", "pending", "activity", "show_main"]);
 
   window.__TAURI__ = {
     core: {

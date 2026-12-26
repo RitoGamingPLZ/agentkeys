@@ -9,20 +9,25 @@
 #![doc(hidden)]
 
 pub mod approval;
+#[cfg(feature = "cli")]
 pub mod cli;
 pub mod executor;
 pub mod fsutil;
+#[cfg(feature = "cli")]
 pub mod logging;
 pub mod mcp;
 pub mod osenv;
+#[cfg(feature = "cli")]
 pub mod scan;
 #[cfg(test)]
 mod testutil;
+#[cfg(feature = "cli")]
 pub mod web;
 
 /// Entry points for the fuzz targets in `fuzz/`: each runs one parser or
 /// check on arbitrary input. Not a stable API.
 #[doc(hidden)]
+#[cfg(feature = "cli")]
 pub mod fuzz {
     /// `ssh_exec`'s shell-syntax check.
     pub fn check_words(command: &str) -> bool {

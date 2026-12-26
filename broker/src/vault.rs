@@ -206,6 +206,15 @@ impl Vault {
             .map(Open::until)
     }
 
+    /// How long until the unlock ends; zero if it is over. `None`: locked.
+    pub fn remaining(&self) -> Option<Duration> {
+        let open = self.open.read().unwrap();
+        open.as_ref().map(|o| {
+            let wall = (o.until() - Utc::now()).to_std().unwrap_or_default();
+            wall.min(o.lasts.saturating_sub(o.since_mono.elapsed()))
+        })
+    }
+
     /// Set the first password, and leave the vault open for `lasts`.
     pub fn create(&self, password: &Secret, lasts: Duration) -> Result<()> {
         if self.exists.load(Ordering::SeqCst) {
@@ -487,7 +496,7 @@ impl KeychainStore for Vault {
             .collect();
         let mut tag = [0u8; 8];
         random(&mut tag)?;
-        let generation: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+        let generation = crate::hex(&tag);
         let head = format!("{FORMAT}{}.{generation}.{}", chunks.len(), chunks[0]);
         // New parts under new names first, then the head that points to
         // them: a failure on the way leaves the old value whole.
@@ -556,10 +565,7 @@ fn tag(key: &Key, settings: &[u8]) -> String {
         Zeroizing::new(mac.finalize().into_bytes().to_vec())
     };
     let derived = hmac(&**key, b"agentkeys settings v1");
-    hmac(&derived, settings)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&hmac(&derived, settings))
 }
 
 fn to_key(bytes: &[u8]) -> Result<Key> {

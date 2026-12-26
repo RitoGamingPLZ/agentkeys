@@ -130,7 +130,8 @@ needs and why. You never paste a key into a chat.
   disappeared without a reset, nothing is used until you look and accept.
   Accepting replaces every role's token: connect your agents again.
 - **There is no way to get a forgotten password back.** You can only reset
-  agentkeys, which deletes every stored key. Your roles and settings stay.
+  agentkeys, which deletes every stored key. Your roles and settings stay, but
+  every role gets a new token: connect your agents again.
 
 ## Answering in the terminal
 
@@ -152,6 +153,7 @@ that comes in under a second does not count: the question goes to the app.
 | Secret values, encrypted with your password | The system's credential store: Windows Credential Manager, macOS Keychain, or the Linux Secret Service (GNOME Keyring, KWallet) |
 | Secrets' settings, roles | `agentkeys.toml` in your config folder (shown in Settings), without any value or token |
 | Activity | `audit.db` in the same folder |
+| Warnings and errors | `agentkeys.log` in the same folder, 128 KB at most, without values, tokens or what calls send |
 | Agents connect to | `http://127.0.0.1:47321/mcp`, this computer only |
 
 One program, no Docker, no database server, no account, no network service of
@@ -194,6 +196,8 @@ ours. Closing the window leaves only the tray icon and the local server.
   changes) or an extra header (Anthropic, Notion).
 - Keys that your own app needs to run (`.env`) are not its job.
 - One role can have 20 agent sessions and 5 waiting questions at a time.
+- An API's answer larger than 1 MB is left out whole, and the agent is told to
+  ask for less.
 - No auto-update: check the releases page yourself.
 - The builds are unsigned.
 

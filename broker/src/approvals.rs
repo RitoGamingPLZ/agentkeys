@@ -198,8 +198,11 @@ impl Cooldowns {
 pub struct Approvals {
     open: Mutex<(u64, BTreeMap<u64, Open>)>,
     cooldowns: Mutex<Cooldowns>,
-    /// Bumped whenever the list, or the vault, changes.
+    /// Bumped whenever the list, the vault or the settings change.
     changed: watch::Sender<u64>,
+    /// How far tests have moved this clock on.
+    #[cfg(feature = "test-clock")]
+    ahead: Mutex<Duration>,
 }
 
 impl Default for Approvals {
@@ -208,6 +211,8 @@ impl Default for Approvals {
             open: Mutex::default(),
             cooldowns: Mutex::default(),
             changed: watch::channel(0).0,
+            #[cfg(feature = "test-clock")]
+            ahead: Mutex::default(),
         }
     }
 }
@@ -238,9 +243,36 @@ impl Drop for Waiting {
 }
 
 impl Approvals {
-    /// Resolves each time the list or the vault changes.
+    /// Resolves each time anything the app shows may have changed.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
+    }
+
+    /// The clock for how fast an answer came and how long a denial holds.
+    fn now(&self) -> Instant {
+        #[cfg(feature = "test-clock")]
+        return Instant::now() + *self.ahead.lock().unwrap();
+        #[cfg(not(feature = "test-clock"))]
+        Instant::now()
+    }
+
+    /// Let the time [`Approvals::now`] tells pass at once.
+    #[cfg(feature = "test-clock")]
+    pub fn advance_clock(&self, by: Duration) {
+        *self.ahead.lock().unwrap() += by;
+    }
+
+    /// How long until the oldest access request is dropped.
+    pub(crate) fn next_expiry(&self) -> Option<Duration> {
+        let open = self.open.lock().unwrap();
+        open.1
+            .values()
+            .filter(|o| matches!(o.pending.kind, PendingKind::Access { .. }))
+            .map(|o| {
+                let left = o.pending.asked_at + ACCESS_LASTS - chrono::Utc::now();
+                left.to_std().unwrap_or_default()
+            })
+            .min()
     }
 
     /// The open questions in the order to show them: unlock, calls, access;
@@ -367,12 +399,12 @@ impl Approvals {
     /// The seconds `role` still has to wait before it may ask about `secret`.
     pub(crate) fn cooling(&self, role: &str, secret: &str) -> Option<u64> {
         let cooldowns = self.cooldowns.lock().unwrap();
-        cooldowns.left(role, secret, Instant::now())
+        cooldowns.left(role, secret, self.now())
     }
 
     pub(crate) fn struck(&self, role: &str, secret: &str) {
         let mut cooldowns = self.cooldowns.lock().unwrap();
-        cooldowns.struck(role, secret, Instant::now());
+        cooldowns.struck(role, secret, self.now());
     }
 
     pub(crate) fn forgive(&self, role: &str, secret: Option<&str>) {
@@ -669,14 +701,18 @@ impl Drop for CancelOnDrop {
 }
 
 /// Ask in the agent's terminal. `None`: no person answered.
-async fn ask_in_terminal(peer: Peer<RoleServer>, message: String) -> Option<Answer> {
+async fn ask_in_terminal(
+    approvals: &Approvals,
+    peer: Peer<RoleServer>,
+    message: String,
+) -> Option<Answer> {
     // No fields: the client shows only its two buttons.
     let params = ElicitRequestParams::FormElicitationParams {
         meta: None,
         message,
         requested_schema: ElicitationSchema::new(BTreeMap::new()),
     };
-    let asked = Instant::now();
+    let asked = approvals.now();
     let handle = peer
         .send_cancellable_request(
             ServerRequest::ElicitRequest(ElicitRequest::new(params)),
@@ -688,7 +724,7 @@ async fn ask_in_terminal(peer: Peer<RoleServer>, message: String) -> Option<Answ
     let response = handle.await_response().await;
     cancel.0 = None;
     match response {
-        Ok(ClientResult::ElicitResult(result)) if asked.elapsed() >= PERSON_NEEDS => {
+        Ok(ClientResult::ElicitResult(result)) if approvals.now() - asked >= PERSON_NEEDS => {
             match result.action {
                 ElicitationAction::Accept => Some(Answer::Once),
                 ElicitationAction::Decline => Some(Answer::Deny),
@@ -834,7 +870,7 @@ impl ApprovalTransport for AskPerson {
                     biased;
                     // The window was first: the terminal's question goes.
                     decision = &mut answer => return taken_back(decision),
-                    said = ask_in_terminal(peer, message) => match said {
+                    said = ask_in_terminal(approvals, peer, message) => match said {
                         // `false` here means the window was first after all.
                         Some(said) => {
                             approvals.answer_from(id, said, Some(Source::Terminal));

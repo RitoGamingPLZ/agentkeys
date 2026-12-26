@@ -1373,6 +1373,7 @@ mod tests {
 
     /// `aws_sigv4`: the request reaches the upstream signed, and an echo of
     /// the keys is scrubbed.
+    #[cfg(feature = "aws")]
     #[tokio::test]
     async fn sigv4_requests_are_signed_and_echoes_scrubbed() {
         use crate::approval::always_deny::AlwaysDeny;

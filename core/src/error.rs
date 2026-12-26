@@ -33,6 +33,7 @@ pub enum WardenError {
 
 pub type Result<T> = std::result::Result<T, WardenError>;
 
+#[cfg(feature = "ssh")]
 impl From<russh::Error> for WardenError {
     fn from(e: russh::Error) -> Self {
         WardenError::Ssh(e.to_string())

@@ -5,11 +5,17 @@
 //! `mcp_warden_core::approval`; this module only contains the impls.
 
 pub mod always_deny;
+#[cfg(feature = "cli")]
 pub mod desktop;
+#[cfg(feature = "cli")]
 mod dialog;
+#[cfg(feature = "cli")]
 pub mod osascript;
+#[cfg(feature = "cli")]
 pub mod powershell;
+#[cfg(feature = "cli")]
 pub mod telegram;
+#[cfg(feature = "cli")]
 pub mod tui;
 
 use chrono::{DateTime, Local, Timelike};

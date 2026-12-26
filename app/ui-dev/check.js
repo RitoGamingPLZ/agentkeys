@@ -594,6 +594,20 @@ single("activity says where an answer came from", "s=filled", {}, async (page) =
   assert.match(shown, /You denied it in the terminal/);
 });
 
+/* J */
+single("after a reset every role is listed to connect again", "s=locked", {}, async (page) => {
+  await click(page, "Forgot password?");
+  assert.match(await text(page), /their old tokens stop working/i);
+  await click(page, "Continue");
+  await click(page, "I understand that all stored key values are deleted");
+  await click(page, "Delete and reset");
+  await type(page, "Password", PASSWORD);
+  await type(page, "Type it again", PASSWORD);
+  await click(page, "Create password");
+  assert.deepEqual(await page.$$eval("ul.reconnect li button", (b) => b.map((x) => x.getAttribute("aria-label"))),
+    ["Connect shop/builder", "Connect shop/reader", "Connect blog/writer"]);
+});
+
 /* H */
 single("accepting an outside change lists the roles to connect again", "s=filled&outside=1", {}, async (page) => {
   assert.match(await text(page, "#notices"), /every agent must be connected again/);

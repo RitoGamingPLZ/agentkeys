@@ -9,18 +9,22 @@ use std::time::Instant;
 
 pub mod auth;
 pub mod credential_echo;
+#[cfg(feature = "remote")]
 pub mod db;
 pub mod http;
+#[cfg(feature = "remote")]
 pub mod known_hosts;
 pub mod limits;
 pub mod lock;
 pub mod oauth2;
 pub mod policy;
 pub mod response;
+#[cfg(feature = "remote")]
 pub mod sftp;
+#[cfg(feature = "remote")]
 pub mod ssh;
 pub mod summary;
-#[cfg(test)]
+#[cfg(all(test, feature = "remote"))]
 pub(crate) mod test_ssh;
 
 /// Longest agent-supplied text (preset name, summary, error) kept in a
@@ -1567,6 +1571,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "remote")]
     #[tokio::test]
     async fn refused_ssh_call_is_audited_with_raw_command() {
         let approval = never_called();
@@ -1579,6 +1584,7 @@ mod tests {
         assert_refused(&exec, "deploy", "ssh_exec", "ssh h -- rm -rf /", &err);
     }
 
+    #[cfg(feature = "remote")]
     #[tokio::test]
     async fn refused_sftp_call_is_audited_with_raw_paths() {
         let approval = never_called();
@@ -1603,6 +1609,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "remote")]
     #[tokio::test]
     async fn refused_db_query_is_audited_with_requested_query_name() {
         let approval = never_called();
@@ -1626,6 +1633,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "remote")]
     #[tokio::test]
     async fn oversized_input_is_refused_and_audited_whatever_the_allow_list() {
         // Allow-lists that permit everything: only the input limits stand

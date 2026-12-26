@@ -59,6 +59,7 @@ dependencies = [
 name = "agentkeys-broker"
 version = "0.1.0"
 dependencies = [
+ "agentkeys-broker",
  "apple-native-keyring-store",
  "argon2 0.5.3",
  "async-trait",

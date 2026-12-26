@@ -33,7 +33,11 @@ regex = "1"
 # russh is included here only so `From<russh::Error>` can live on WardenError
 # (required by russh's Handler trait). Consumers who don't use SSH still link
 # it transitively; refactoring to a binary-local newtype is on the roadmap.
-russh = "0.65"
+russh = { version = "0.65", optional = true }
+
+[features]
+default = ["ssh"]
+ssh = ["dep:russh"]
 
 # O_NOFOLLOW for lock files (`fslock`).
 [target.'cfg(unix)'.dependencies]

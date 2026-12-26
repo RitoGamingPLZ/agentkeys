@@ -9,7 +9,7 @@ let asked = 0;
 
 async function render() {
   const n = ++asked;
-  const { pending } = await invoke("overview");
+  const pending = await invoke("pending");
   if (n !== asked) return;
   // The core puts them in order: an unlock first.
   const q = pending[0];

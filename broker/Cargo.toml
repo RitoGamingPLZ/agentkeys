@@ -8,8 +8,8 @@ publish = false
 description = "Roles, tokens, approvals and one shared local MCP server on top of mcp-warden."
 
 [dependencies]
-mcp-warden = { version = "0.6.2", path = ".." }
-mcp-warden-core = { version = "0.6.2", path = "../core" }
+mcp-warden = { version = "0.6.2", path = "..", default-features = false }
+mcp-warden-core = { version = "0.6.2", path = "../core", default-features = false }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 async-trait = "0.1"
 axum = { version = "0.7", features = ["http1", "tokio"] }
@@ -29,6 +29,10 @@ tracing = "0.1"
 url = "2"
 zeroize = "1"
 
+[features]
+# For tests only: move the clock on instead of sleeping.
+test-clock = []
+
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
@@ -41,6 +45,7 @@ windows-native-keyring-store = "1"
 zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
 
 [dev-dependencies]
+agentkeys-broker = { path = ".", features = ["test-clock"] }
 chrono = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3"

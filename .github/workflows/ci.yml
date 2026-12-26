@@ -44,6 +44,11 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features --no-fail-fast
+      # The app and the broker build mcp-warden without its default features
+      # (the CLI, SSH and databases, AWS signing): keep both ways working.
+      - run: cargo clippy -p mcp-warden --no-default-features -- -D warnings
+      - run: cargo test -p mcp-warden --no-default-features --no-fail-fast
+      - run: cargo test -p agentkeys-broker --no-fail-fast
 
   app:
     strategy:

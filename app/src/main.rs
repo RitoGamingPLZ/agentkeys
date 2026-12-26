@@ -33,6 +33,9 @@ struct App {
     problem: Mutex<Option<String>>,
     pause_item: Mutex<Option<CheckMenuItem<Wry>>>,
     lock_item: Mutex<Option<MenuItem<Wry>>>,
+    /// Whether the app starts at login, once it was asked for: the screens
+    /// want it on every change.
+    autostart: Mutex<Option<bool>>,
 }
 
 impl App {
@@ -45,7 +48,19 @@ impl App {
     }
 }
 
+/// Make glibc give memory back. By default it keeps a heap for each thread,
+/// and after one large block was freed it stops returning blocks of that size.
+fn keep_memory_small() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: plain settings of the allocator, before any other thread.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 1);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
 fn main() {
+    keep_memory_small();
     guard::scrub_environment();
     tauri::Builder::default()
         // First, so that a second start ends before it does anything.
@@ -59,6 +74,7 @@ fn main() {
         .manage(App::default())
         .invoke_handler(tauri::generate_handler![
             commands::overview,
+            commands::pending,
             commands::activity,
             commands::save_secret,
             commands::delete_secret,
@@ -117,9 +133,18 @@ fn start(app: &AppHandle) {
     let opened = fill(&state.broker, &state.opening, || {
         let dir = data_dir().ok_or_else(|| "this account has no home folder".to_string())?;
         first_start = !dir.exists();
-        let kc = AppKeychain::open().map_err(|e| e.to_string())?;
-        let broker = Broker::open(&dir, Arc::new(kc)).map_err(|e| e.to_string())?;
-        Ok(Arc::new(broker))
+        agentkeys_broker::log::init(&dir);
+        let opened = AppKeychain::open()
+            .and_then(|kc| Broker::open(&dir, Arc::new(kc)))
+            .map_err(|e| e.to_string());
+        if let Err(e) = &opened {
+            // The first line: a parse error goes on to quote the file.
+            tracing::error!(
+                "could not open the data: {}",
+                e.lines().next().unwrap_or("")
+            );
+        }
+        Ok(Arc::new(opened?))
     });
     match opened {
         None => return,
@@ -192,6 +217,9 @@ fn set_problem(app: &AppHandle, problem: Option<String>) {
     let state = app.state::<App>();
     let mut current = state.problem.lock().unwrap();
     if *current != problem {
+        if let Some(problem) = &problem {
+            tracing::warn!("{problem}");
+        }
         *current = problem;
         drop(current);
         let _ = app.emit(CHANGED, ());
@@ -226,15 +254,15 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
                 if let Ok(broker) = app.state::<App>().broker() {
                     broker.lock();
                 }
-                sync_tray(app);
-                let _ = app.emit(CHANGED, ());
             }
             "pause" => {
-                if let Ok(broker) = app.state::<App>().broker() {
-                    let _ = broker.set_paused(!broker.paused());
+                if let Ok(broker) = app.state::<App>().broker()
+                    && let Err(e) = broker.set_paused(!broker.paused())
+                {
+                    tracing::warn!("could not pause or resume from the tray: {e}");
                 }
+                // A click flips the check mark, also when nothing changed.
                 sync_tray(app);
-                let _ = app.emit(CHANGED, ());
             }
             "quit" => app.exit(0),
             _ => {}

@@ -13,6 +13,9 @@ const ASK: &str = "ask";
 /// How long the empty question window is kept, hidden, for the next one.
 const KEEP_ASK: Duration = Duration::from_secs(60);
 
+/// The changes of one action come within this, and are told once.
+const SETTLE: Duration = Duration::from_millis(20);
+
 pub fn open_main(app: &AppHandle) {
     if let Some(why) = guard::blocked() {
         guard::tell(why);
@@ -45,9 +48,10 @@ pub fn hide_ask(app: &AppHandle) {
     }
 }
 
-/// Show the window for each question that wants it, and put it away when
+/// The one place that tells the tray and the windows of a change, and that
+/// shows the window for each question that wants it and puts it away when
 /// none does. A question the agent's terminal is asking does not want it
-/// until the terminal turns out unable to answer.
+/// until the terminal turns out unable to answer. With no change it sleeps.
 pub async fn follow_questions(app: AppHandle, broker: Arc<Broker>) {
     let mut changed = broker.approvals.subscribe();
     // What the window was last shown for.
@@ -60,24 +64,33 @@ pub async fn follow_questions(app: AppHandle, broker: Arc<Broker>) {
             // If it could not be shown, the next change tries again; the
             // main window lists the question either way.
             if show_ask(&app) {
-                shown = wanted;
+                shown.clone_from(&wanted);
             }
         } else if wanted.is_empty()
             && let Some(w) = app.get_webview_window(ASK)
         {
             let _ = w.hide();
         }
-        match tokio::time::timeout(KEEP_ASK, changed.changed()).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => return,
-            Err(_) => {
-                if broker.approvals.popups().is_empty()
-                    && let Some(w) = app.get_webview_window(ASK)
-                {
+        // Only an unused question window gives a reason to wake by the clock.
+        let unused = wanted.is_empty() && app.get_webview_window(ASK).is_some();
+        let next = match unused {
+            true => tokio::time::timeout(KEEP_ASK, changed.changed()).await.ok(),
+            false => None,
+        };
+        let next = match next {
+            Some(next) => next,
+            None => {
+                if unused && let Some(w) = app.get_webview_window(ASK) {
                     let _ = w.destroy();
                 }
+                changed.changed().await
             }
+        };
+        if next.is_err() {
+            return;
         }
+        tokio::time::sleep(SETTLE).await;
+        changed.borrow_and_update();
     }
 }
 

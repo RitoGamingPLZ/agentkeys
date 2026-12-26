@@ -116,7 +116,16 @@ pub struct GetSecretForEnvResponse {
     pub value: String,
 }
 
-#[tool_router]
+impl WardenServer {
+    fn tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+        let router = Self::base_router();
+        #[cfg(feature = "remote")]
+        let router = router + Self::remote_router();
+        router
+    }
+}
+
+#[tool_router(router = base_router)]
 impl WardenServer {
     pub fn new(presets: Arc<dyn PresetSource>, executor: Arc<ActionExecutor>) -> Self {
         let listed = presets.list().unwrap_or_default();
@@ -129,7 +138,10 @@ impl WardenServer {
             presets,
             executor,
             revealable: Arc::new(revealable),
+            #[cfg(feature = "remote")]
             tool_router: Self::tool_router() + super::generated::router(&listed),
+            #[cfg(not(feature = "remote"))]
+            tool_router: Self::tool_router(),
             client: Arc::default(),
         }
     }
@@ -386,7 +398,11 @@ impl WardenServer {
         let value = secret.expose().to_string();
         Ok(Json(GetSecretForEnvResponse { value }))
     }
+}
 
+#[cfg(feature = "remote")]
+#[tool_router(router = remote_router)]
+impl WardenServer {
     /// Run a shell command on the preset's SSH host. The command must
     /// match one of the preset's `allowed_commands` regexes (anchored
     /// ^...$). Words are separated by single spaces and may contain only
@@ -832,6 +848,7 @@ mod tests {
         (WardenServer::new(Arc::new(NoPresets), executor), audit, dir)
     }
 
+    #[cfg(feature = "remote")]
     #[tokio::test]
     async fn calls_to_unknown_presets_are_audited_as_refused() {
         let (server, audit, _dir) = server_without_presets();
@@ -906,6 +923,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "remote")]
     #[tokio::test]
     async fn sftp_with_unknown_direction_is_audited_as_refused() {
         let (server, audit, _dir) = server_without_presets();
@@ -1029,6 +1047,7 @@ mod tests {
     /// The pinned consts are what the agent sees: rmcp builds each tool's
     /// description from the doc comment on its method, so the two must be
     /// the same text.
+    #[cfg(feature = "remote")]
     #[test]
     fn pinned_descriptions_are_the_ones_served() {
         let served: std::collections::HashMap<String, String> = WardenServer::tool_router()
@@ -1063,6 +1082,7 @@ mod tests {
 
     /// core refuses generated tool names that the static tools use; the
     /// list it checks against must be the tools actually served.
+    #[cfg(feature = "remote")]
     #[test]
     fn core_knows_every_static_tool_name() {
         let mut served: Vec<String> = WardenServer::tool_router()
@@ -1077,6 +1097,7 @@ mod tests {
     /// A strict client checks `structuredContent` against `outputSchema`, so
     /// a field the schema requires must be in every response — also when it
     /// is empty and left out (`commands`), or null (`exit_code`).
+    #[cfg(feature = "remote")]
     #[test]
     fn output_schemas_require_only_what_is_always_sent() {
         let tools = WardenServer::tool_router().list_all();

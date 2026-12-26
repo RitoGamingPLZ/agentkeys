@@ -105,14 +105,19 @@ pub fn check_request(preset: &Preset, req: &Request) -> Result<()> {
             super::http::check_query_and_body_keys(query, body)?;
             super::http::check_auth_query_name(preset, query)
         }
+        #[cfg(feature = "remote")]
         Request::Ssh { command } => super::ssh::validate_command(preset, command),
         Request::SshRun { command, params } => {
             mcp_warden_core::commands::render(preset, command, params).map(drop)
         }
+        #[cfg(feature = "remote")]
         Request::Sftp { remote, local } => super::sftp::validate_transfer(preset, remote, local),
+        #[cfg(feature = "remote")]
         Request::Db { query, params } => {
             super::db::find_query(preset, query, params.len()).map(drop)
         }
+        #[cfg(not(feature = "remote"))]
+        _ => Err(WardenError::Validation("not built in".into())),
     }
 }
 
@@ -263,6 +268,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn ssh_command_is_anchored() {
         let p = ssh();
@@ -281,6 +287,7 @@ mod tests {
         assert!(check_request(&p, &evil).is_err());
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn sftp_checks_remote_prefix() {
         let p = ssh();
@@ -297,6 +304,7 @@ mod tests {
         assert!(check_request(&p, &bad).is_err());
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn db_checks_query_name_and_param_count() {
         let p = db();
@@ -610,6 +618,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "remote")]
     #[test]
     fn hostile_corpus_commands_are_refused_whatever_the_allow_list() {
         let mut wide = ssh();
