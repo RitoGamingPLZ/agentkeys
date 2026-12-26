@@ -174,6 +174,7 @@ impl App {
                 service,
                 reason,
                 url,
+                ..
             } => {
                 ui.set_heading(format!("Access to {}?", text::line(service)).into());
                 ui.set_summary(text::block(url.as_deref().unwrap_or("")).into());
@@ -520,7 +521,19 @@ fn run(core: Arc<Client>) -> Result<(), slint::PlatformError> {
     ui.on_unlock_with(|password| with(|app, ui| app.unlock(&ui, password)));
     ui.on_show_main(|| {
         layer::release_keyboard();
-        with(|app, _| call(&app.core, Client::show_main, |_, _, _| {}));
+        with(|app, _| {
+            // For an access request the main window opens its form.
+            let question = app
+                .queue
+                .shown
+                .as_ref()
+                .and_then(|q| matches!(q.kind, PendingKind::Access { .. }).then_some(q.id));
+            call(
+                &app.core,
+                move |core| core.show_main(question),
+                |_, _, _| {},
+            )
+        });
     });
     // Closing answers nothing: the question stays open in the app.
     ui.window().on_close_requested(|| {

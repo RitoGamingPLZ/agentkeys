@@ -2,14 +2,14 @@
 //! what the person pressed. It holds no data of its own beyond what is on
 //! screen.
 
-use crate::model::{self, Grant, Overview, SERVICES, SendAs};
+use crate::model::{self, Grant, Level, Offered, Overview, SERVICES, SendAs};
 use crate::shared::gate::{self, ANSWER_DELAY, Gate};
 use crate::shared::text::{self, block, line};
 use crate::{Again, ConnectForm, EventRow, Focus, GrantRow, Main, Notice, RoleForm, RoleRow};
 use crate::{AlsoRow, SecretForm, SecretRow, SessionRow, Ui};
-use agentkeys_channel::{Answer, Command, Hidden, PendingKind};
+use agentkeys_channel::{Answer, Auth, Command, Hidden, Pending, PendingKind, Scope};
 use chrono::Utc;
-use serde_json::Value;
+use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -62,8 +62,13 @@ pub struct App {
     grants: BTreeMap<String, Grant>,
     /// The secret or role of the open panel.
     target: String,
-    /// The question a new secret answers.
+    /// The question a new secret answers, and the address the agent gave.
     wanted: Option<u64>,
+    wanted_url: Option<String>,
+    /// The known service it named.
+    wanted_service: Option<usize>,
+    /// A question the window was opened for, until its form is shown.
+    asked_for: Option<u64>,
     ways: Vec<model::Way>,
     /// Counts panels, so that a late reply does not act on another one.
     panel_seq: u64,
@@ -184,6 +189,9 @@ impl App {
             grants: BTreeMap::new(),
             target: String::new(),
             wanted: None,
+            wanted_url: None,
+            wanted_service: None,
+            asked_for: None,
             ways: Vec::new(),
             panel_seq: 0,
             return_to: String::new(),
@@ -260,6 +268,30 @@ impl App {
             }
         } else if !same {
             self.draw_locked();
+        }
+        self.open_asked();
+    }
+
+    /// The window was opened for an access request.
+    pub fn open_for(&mut self, question: Option<u64>) {
+        self.asked_for = question;
+    }
+
+    /// Open the form for the request the window was opened for, once there is
+    /// something to show: after unlocking, if need be. An open panel stays as
+    /// it is; the notice is there.
+    fn open_asked(&mut self) {
+        let Some(ui) = self.ui() else { return };
+        let Some(o) = self.open_vault() else { return };
+        let open = |id| {
+            o.pending
+                .iter()
+                .any(|q| q.id == id && matches!(q.kind, PendingKind::Access { .. }))
+        };
+        let wanted = self.asked_for.filter(|id| open(*id));
+        self.asked_for = None;
+        if wanted.is_some() && ui.global::<Ui>().get_panel() == "" {
+            self.open_secret("", wanted, "cmd:add");
         }
     }
 
@@ -899,9 +931,10 @@ impl App {
             "deny" => self.answer(key, Answer::Deny),
             "done" => {
                 if let Some(id) = self.pending_id(key) {
+                    // Not a refusal: the waiting agent hears "done".
                     self.run(Command::Answer {
                         id,
-                        answer: Answer::Deny,
+                        answer: Answer::Once,
                     });
                 }
             }
@@ -1067,7 +1100,9 @@ impl App {
         let f = ui.global::<SecretForm>();
         let is_new = secret.is_none();
         self.target = secret.map(|s| s.name.clone()).unwrap_or_default();
-        self.wanted = wanted;
+        self.wanted = None;
+        self.wanted_url = None;
+        self.wanted_service = None;
         f.set_is_new(is_new);
         f.set_service(0);
         f.set_name(self.target.as_str().into());
@@ -1113,18 +1148,13 @@ impl App {
         ));
         f.set_wanted("".into());
         f.set_wanted_address("".into());
+        f.set_access_role("".into());
+        f.set_focus_value(false);
         let question = wanted.and_then(|id| o.pending.iter().find(|q| q.id == id));
-        if let Some(q) = question
-            && let PendingKind::Access { service, url, .. } = &q.kind
-        {
-            f.set_wanted(format!("{} asks for {}.", model::asker(q), line(service)).into());
-            // Shown to be checked, never filled in.
-            f.set_wanted_address(block(url.as_deref().unwrap_or("")).into());
-            if let Some(i) = model::guess_service(service) {
-                f.set_service(i as i32 + 1);
-                self.picked_service(i as i32 + 1);
-            }
+        if let Some(q) = question {
+            self.fill_wanted(&o, q);
         }
+        self.show_offer();
         let title = if is_new {
             "Add secret".to_string()
         } else {
@@ -1133,8 +1163,93 @@ impl App {
         self.panel("secret", &title, from);
     }
 
+    /// The new secret an agent asks for: all but the value, and never the
+    /// address it gave.
+    fn fill_wanted(&mut self, o: &Overview, q: &Pending) {
+        let Some(ui) = self.ui() else { return };
+        let PendingKind::Access {
+            service,
+            url,
+            name,
+            needs,
+            auth,
+            auth_name,
+            ..
+        } = &q.kind
+        else {
+            return;
+        };
+        let f = ui.global::<SecretForm>();
+        self.wanted = Some(q.id);
+        self.wanted_url = url.clone();
+        f.set_wanted(format!("{} asks for {}.", model::asker(q), line(service)).into());
+        // Shown to be checked, filled in only when the person says so.
+        f.set_wanted_address(block(url.as_deref().unwrap_or("")).into());
+        let project = q.role.split_once('/').map_or("", |(project, _)| project);
+        f.set_project(line(project).into());
+        self.wanted_service = model::guess_service(service);
+        if let Some(i) = self.wanted_service {
+            f.set_service(i as i32 + 1);
+            self.picked_service(i as i32 + 1);
+        } else {
+            if let Some(name) = name {
+                f.set_name(model::free_name(&o.secrets, &line(name)).into());
+            }
+            let how = match auth {
+                None | Some(Auth::Bearer) => 0,
+                Some(Auth::Header) => 1,
+                Some(Auth::Basic) => 2,
+                Some(Auth::Query) => 3,
+            };
+            f.set_how(how);
+            if how != 0 {
+                f.set_how_name(line(auth_name.as_deref().unwrap_or("")).into());
+                f.set_more(true);
+            }
+        }
+        f.set_access_role(line(&q.role).into());
+        f.set_access_client(match q.client.as_str() {
+            "" => "the agent that asks".into(),
+            client => line(client).into(),
+        });
+        f.set_access_read(Level::Ask as i32);
+        let change = *needs == Scope::Change;
+        f.set_access_write(if change { Level::Ask } else { Level::Off } as i32);
+        f.set_focus_value(!f.get_address().is_empty());
+    }
+
+    /// Whether the agent's address may be taken over, or is not the one of
+    /// the service chosen.
+    fn show_offer(&self) {
+        let Some(ui) = self.ui() else { return };
+        let f = ui.global::<SecretForm>();
+        // The one chosen, else the one the agent named: choosing "Something
+        // else" does not take the warning away.
+        let known = usize::try_from(f.get_service() - 1)
+            .ok()
+            .or(self.wanted_service)
+            .and_then(|i| SERVICES.get(i));
+        let offered = self
+            .wanted_url
+            .as_deref()
+            .map(|url| model::offered_address(url, known));
+        f.set_use_address(offered == Some(Offered::Use));
+        f.set_foreign(match offered {
+            Some(Offered::Foreign(service)) => service.into(),
+            _ => "".into(),
+        });
+    }
+
+    /// The person clicked "Use this address".
+    pub fn use_wanted_address(&mut self) {
+        if let (Some(ui), Some(url)) = (self.ui(), &self.wanted_url) {
+            ui.global::<SecretForm>().set_address(url.into());
+        }
+    }
+
     pub fn picked_service(&mut self, index: i32) {
         let Some(ui) = self.ui() else { return };
+        self.show_offer();
         let Some(o) = &self.overview else { return };
         let Some(service) = usize::try_from(index - 1)
             .ok()
@@ -1474,10 +1589,25 @@ impl App {
                     Ok(made) => made,
                     Err(why) => return state.set_panel_error(why.into()),
                 };
+                let mut grant = None;
+                if self.wanted.is_some() {
+                    let given = Grant {
+                        read: model::level_of(f.get_access_read()),
+                        write: model::level_of(f.get_access_write()),
+                    };
+                    if given == Grant::default() {
+                        let why = "Let the role read or change with it: choose \"Ask me\" or \
+                                   \"Yes\".";
+                        return state.set_panel_error(why.into());
+                    }
+                    grant = Some(json!(given));
+                }
                 Command::SaveSecret {
                     entry,
                     value,
                     is_new: f.get_is_new(),
+                    question: self.wanted,
+                    grant,
                 }
             }
             "role" => Command::SetGrants {

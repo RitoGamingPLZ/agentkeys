@@ -81,6 +81,16 @@ pub enum Scope {
     Change,
 }
 
+/// How an agent says an API expects its secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Auth {
+    Bearer,
+    Header,
+    Basic,
+    Query,
+}
+
 /// One open question, as `pending` returns it. The core lists them in the
 /// order to show them: an unlock first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +140,12 @@ pub enum PendingKind {
         service: String,
         reason: String,
         url: Option<String>,
+        /// A name for the secret, as the agent suggests it.
+        name: Option<String>,
+        needs: Scope,
+        auth: Option<Auth>,
+        /// The header, user name or parameter that goes with `auth`.
+        auth_name: Option<String>,
     },
     /// Calls wait for the person to unlock agentkeys.
     Unlock { expires_at: DateTime<Utc> },
@@ -145,7 +161,13 @@ pub enum Event {
     Changed,
     /// Show this window. `focus`: it may take the keyboard. The question
     /// window is always told `false`.
-    Open { window: Window, focus: bool },
+    Open {
+        window: Window,
+        focus: bool,
+        /// The access request the main window is opened for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<u64>,
+    },
     /// Put this window away.
     Close { window: Window },
 }
@@ -210,7 +232,15 @@ commands! {
     Overview "overview" {}
     Pending "pending" {}
     Activity "activity" {}
-    SaveSecret "save_secret" { entry: Value, value: Option<Hidden>, #[serde(rename = "isNew")] is_new: bool }
+    SaveSecret "save_secret" {
+        entry: Value,
+        value: Option<Hidden>,
+        #[serde(rename = "isNew")] is_new: bool,
+        // Both or neither: the access request a new secret answers, and what
+        // the role that asked may then do with it.
+        #[serde(default, skip_serializing_if = "Option::is_none")] question: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] grant: Option<Value>
+    }
     DeleteSecret "delete_secret" { name: String }
     AddRole "add_role" { project: String, name: String, grants: Value }
     SetGrants "set_grants" { id: String, grants: Value }
@@ -221,7 +251,7 @@ commands! {
     SetAutostart "set_autostart" { on: bool }
     AcceptOutsideChange "accept_outside_change" {}
     Retry "retry" {}
-    ShowMain "show_main" {}
+    ShowMain "show_main" { #[serde(default, skip_serializing_if = "Option::is_none")] question: Option<u64> }
     CreateVault "create_vault" { password: Hidden }
     Unlock "unlock" { password: Hidden }
     Lock "lock" {}
@@ -252,7 +282,7 @@ impl Command {
                 Command::Pending {}
                     | Command::Answer { .. }
                     | Command::Unlock { .. }
-                    | Command::ShowMain {}
+                    | Command::ShowMain { .. }
             ),
         }
     }
@@ -527,8 +557,8 @@ impl Client {
         self.call(&Command::Unlock { password }).map(drop)
     }
 
-    pub fn show_main(&self) -> Result<(), String> {
-        self.call(&Command::ShowMain {}).map(drop)
+    pub fn show_main(&self, question: Option<u64>) -> Result<(), String> {
+        self.call(&Command::ShowMain { question }).map(drop)
     }
 }
 
@@ -610,6 +640,7 @@ mod tests {
         for line in [
             r#"{"id":1,"cmd":"set_session_roles","args":{"id":7,"roles":["shop/deployer"]}}"#,
             r#"{"id":1,"cmd":"set_role_also","args":{"id":"shop/reader","also":["deployer"]}}"#,
+            r#"{"id":1,"cmd":"save_secret","args":{"entry":{},"value":"v","isNew":true,"question":4,"grant":{"read":"ask"}}}"#,
         ] {
             assert!(parse_request(Program::Window, line.as_bytes()).is_ok());
             let why = refused(Program::Ask, line).why;
@@ -621,6 +652,7 @@ mod tests {
             r#"{"id":1,"cmd":"answer","args":{"id":2,"answer":"deny"}}"#,
             r#"{"id":1,"cmd":"unlock","args":{"password":"p"}}"#,
             r#"{"id":1,"cmd":"show_main"}"#,
+            r#"{"id":1,"cmd":"show_main","args":{"question":4}}"#,
         ] {
             assert!(
                 parse_request(Program::Ask, line.as_bytes()).is_ok(),
@@ -652,11 +684,54 @@ mod tests {
     }
 
     #[test]
+    fn an_access_request_and_its_answer_go_round_trip() {
+        let text = r#"{"id":3,"role":"shop/reader","client":"c","session":7,
+            "asked_at":"2026-12-26T10:00:00Z","kind":"access","service":"Vercel",
+            "reason":"logs","url":null,"name":"vercel","needs":"change","auth":"header",
+            "auth_name":"x-key"}"#;
+        let q: Pending = serde_json::from_str(text).unwrap();
+        let PendingKind::Access { needs, auth, .. } = q.kind else {
+            panic!("{q:?}")
+        };
+        assert_eq!((needs, auth), (Scope::Change, Some(Auth::Header)));
+        for command in [
+            Command::ShowMain { question: Some(3) },
+            Command::ShowMain { question: None },
+            Command::SaveSecret {
+                entry: serde_json::json!({}),
+                value: None,
+                is_new: true,
+                question: Some(3),
+                grant: Some(serde_json::json!({"read": "ask"})),
+            },
+        ] {
+            let text = serde_json::to_string(&ArgsOf(&command)).unwrap();
+            let raw = RawValue::from_string(text.clone()).unwrap();
+            let back = Command::parse(command.name(), Some(&raw)).unwrap();
+            assert_eq!(serde_json::to_string(&ArgsOf(&back)).unwrap(), text);
+        }
+        // Nothing is added where there is no question.
+        let open = |question| Event::Open {
+            window: Window::Main,
+            focus: true,
+            question,
+        };
+        let plain = serde_json::to_string(&open(None)).unwrap();
+        assert_eq!(plain, r#"{"event":"open","window":"main","focus":true}"#);
+        for event in [open(None), open(Some(3))] {
+            let text = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<Event>(&text).unwrap(), event);
+        }
+    }
+
+    #[test]
     fn a_command_is_read_as_it_was_written() {
         let command = Command::SaveSecret {
             entry: serde_json::json!({"name": "a"}),
             value: Some(Hidden::new("v\"\n".into())),
             is_new: true,
+            question: None,
+            grant: None,
         };
         let text = serde_json::to_string(&ArgsOf(&command)).unwrap();
         assert!(text.contains("\"isNew\":true"), "{text}");

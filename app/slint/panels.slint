@@ -58,11 +58,20 @@ component SecretBody inherits VerticalLayout {
         Words { text: SecretForm.wanted; }
         if SecretForm.wanted-address != "": Words { text: "The agent gave this address. Check it yourself before you use it: the secret will be sent there."; }
         if SecretForm.wanted-address != "": Code { text: SecretForm.wanted-address; label: "Address the agent gave"; }
+        if SecretForm.foreign != "": Words {
+            text: "This is not the address agentkeys knows for " + SecretForm.foreign + ".";
+            color: Look.bad;
+            font-weight: 600;
+        }
+        if SecretForm.use-address: Left {
+            Button { text: "Use this address"; clicked => { SecretForm.use-wanted-address(); } }
+        }
+        if SecretForm.access-role != "": Words { text: "Save adds the secret and lets " + SecretForm.access-role + " use it, as set under Access."; }
     }
     if SecretForm.is-new: Labelled {
         text: "Service";
         Picker {
-            first: true;
+            first: !SecretForm.focus-value;
             accessible-label: "Service";
             model: SecretForm.services;
             current-index <=> SecretForm.service;
@@ -83,6 +92,7 @@ component SecretBody inherits VerticalLayout {
     Labelled {
         text: "Secret value";
         Field {
+            first: SecretForm.focus-value;
             text <=> SecretForm.value;
             input-type: password;
             accessible-label: "Secret value";
@@ -94,6 +104,30 @@ component SecretBody inherits VerticalLayout {
         text: "API address";
         hint: "The secret is sent only here.";
         Field { text <=> SecretForm.address; accessible-label: "API address"; placeholder-text: "https://api.example.com"; accepted => { Ui.save(); } }
+    }
+    if SecretForm.access-role != "": VerticalLayout {
+        spacing: 6px;
+        Words { text: "Access for " + SecretForm.access-role; font-weight: 600; wrap: char-wrap; }
+        Two {
+            Labelled {
+                text: "Read";
+                Picker {
+                    accessible-label: "Access: read";
+                    model: ["No", "Ask me", "Yes"];
+                    current-index <=> SecretForm.access-read;
+                }
+            }
+            Labelled {
+                text: "Change";
+                Picker {
+                    accessible-label: "Access: change";
+                    model: ["No", "Ask me", "Yes"];
+                    current-index <=> SecretForm.access-write;
+                }
+            }
+        }
+        Small { text: "Read: look things up (GET). Change: create, edit and delete (POST, PUT, PATCH, DELETE)."; }
+        Small { text: "The role of " + SecretForm.access-client + ". Every session of this role gets it."; }
     }
     Labelled {
         text: "What it is for";

@@ -56,8 +56,9 @@ fn wire(ui: &Main) {
     state.on_close_panel(|| with(|app, _| app.close_panel(true)));
     state.on_save(|| with(|app, _| app.save()));
     state.on_delete(|| with(|app, _| app.delete()));
-    ui.global::<SecretForm>()
-        .on_picked(|i| with(move |app, _| app.picked_service(i)));
+    let secret = ui.global::<SecretForm>();
+    secret.on_picked(|i| with(move |app, _| app.picked_service(i)));
+    secret.on_use_wanted_address(|| with(|app, _| app.use_wanted_address()));
     let role = ui.global::<RoleForm>();
     role.on_project_edited(|| with(|app, _| app.project_edited()));
     role.on_set_terminal(|on| with(move |app, _| app.set_terminal(on)));
@@ -132,8 +133,12 @@ fn told(app: &mut App, ui: Main, event: Event) {
         Event::Open {
             window: Window::Main,
             focus,
+            question,
         } => {
             open(&ui, focus);
+            if question.is_some() {
+                app.open_for(question);
+            }
             app.refresh();
         }
         Event::Close {
