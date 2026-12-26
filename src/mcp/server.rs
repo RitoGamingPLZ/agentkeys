@@ -320,6 +320,8 @@ impl WardenServer {
             max_output_bytes: None,
             expose_as_tools: false,
             commands: vec![],
+            headers: Default::default(),
+            form: false,
         };
         let summary = format!("Reveal secret '{}' to agent", args.name);
         self.executor

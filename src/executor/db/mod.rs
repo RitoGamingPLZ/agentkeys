@@ -249,6 +249,8 @@ mod tests {
             max_output_bytes: None,
             expose_as_tools: false,
             commands: vec![],
+            headers: Default::default(),
+            form: false,
         }
     }
 

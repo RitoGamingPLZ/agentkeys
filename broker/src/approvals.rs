@@ -5,6 +5,7 @@
 //! elicitation on the session that made the call, when the role allows it.
 //! Nothing else reaches a question over the network.
 
+use crate::book::SecretEntry;
 use crate::broker::Broker;
 use crate::vault::VaultState;
 use async_trait::async_trait;
@@ -611,6 +612,8 @@ pub(crate) struct Caller {
     pub(crate) peer: Peer<RoleServer>,
     /// The query and body of the call, as shown. In memory only.
     pub(crate) data: Option<String>,
+    /// The call has a body.
+    pub(crate) has_body: bool,
     /// The person just unlocked for this call, so they are at the app.
     pub(crate) waited: bool,
     /// The preset asked for, and what it was when the call arrived.
@@ -672,6 +675,27 @@ pub(crate) fn shown_data(
     .into_iter()
     .flatten()
     .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// What the question shows as the data sent: how the secret's settings send
+/// it, then the call's own query and body. It comes first, so that it is
+/// seen even when the rest is cut.
+fn with_settings(
+    entry: Option<&SecretEntry>,
+    has_body: bool,
+    data: Option<&str>,
+) -> Option<String> {
+    let mut lines = Vec::new();
+    if let Some(entry) = entry {
+        if entry.form && has_body {
+            lines.push("Sent as form data".to_string());
+        }
+        for (name, value) in &entry.headers {
+            lines.push(format!("header: {name}: {value}"));
+        }
+    }
+    lines.extend(data.map(str::to_string));
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -801,18 +825,18 @@ impl ApprovalTransport for AskPerson {
             )));
         }
         let book = self.broker.book();
+        let data = with_settings(book.secret(secret), caller.has_body, caller.data.as_deref());
         let terminal = Some(&caller).filter(|c| {
             book.role(&self.role).is_some_and(|r| r.terminal)
                 && book.secret(secret).is_some_and(|s| !s.always_ask)
                 // A yes in the terminal must be a yes to all of it.
-                && c.data.as_ref().is_none_or(|d| d.len() <= MAX_TERMINAL_DATA)
+                && data.as_ref().is_none_or(|d| d.len() <= MAX_TERMINAL_DATA)
                 && c.peer
                     .supported_elicitation_modes()
                     .contains(&ElicitationMode::Form)
         });
         let summary = sanitise_for_prompt(&visible(&req.summary), usize::MAX);
-        let data = caller.data.as_deref();
-        let shown = data.map(|d| cut(d, MAX_DATA));
+        let shown = data.as_deref().map(|d| cut(d, MAX_DATA));
         let data_cut = shown.as_ref().is_some_and(|(_, cut)| *cut);
         // No window for what was not seen whole.
         let window_seconds = req.window_seconds.filter(|_| !data_cut);
@@ -854,7 +878,7 @@ impl ApprovalTransport for AskPerson {
         }
 
         let message = terminal.map(|c| {
-            let data = data.map_or(String::new(), |d| format!("{d}\n"));
+            let data = data.as_ref().map_or(String::new(), |d| format!("{d}\n"));
             let message = format!(
                 "agentkeys: may {} use the secret \"{secret}\"?\n{summary}\n{data}\
                  Accept to allow once, decline to deny.",

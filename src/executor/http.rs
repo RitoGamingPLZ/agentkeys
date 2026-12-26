@@ -351,8 +351,16 @@ async fn send(
         .map_err(|_| WardenError::Validation(format!("bad method {method_upper}")))?;
     credential.apply_to_url(&mut url);
     let mut builder = credential.apply(client.request(method, url));
+    // Fixed by the preset, and checked by `check_request`.
+    for (name, value) in &preset.headers {
+        builder = builder.header(name, value);
+    }
     if let Some(body) = req.body {
-        builder = builder.json(&body);
+        builder = if preset.form {
+            builder.form(&super::form::fields(preset, &body)?)
+        } else {
+            builder.json(&body)
+        };
     }
     let request = builder
         .build()
@@ -476,6 +484,8 @@ mod tests {
             max_output_bytes: None,
             expose_as_tools: false,
             commands: vec![],
+            headers: Default::default(),
+            form: false,
         }
     }
 

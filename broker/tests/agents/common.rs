@@ -51,6 +51,8 @@ pub(crate) fn secret(name: &str, project: Option<&str>, base_url: &str) -> Secre
         base_url: base_url.into(),
         paths: vec![],
         always_ask: false,
+        headers: Default::default(),
+        form: false,
         send: SendAs::Bearer,
     }
 }

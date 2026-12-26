@@ -27,6 +27,7 @@ const reconnected = new Set();
 /** Addresses come from this list or from the person, never from an agent:
  *  a wrong one would send the secret to someone else. */
 const SERVICES = [
+  ["Anthropic", "anthropic", "https://api.anthropic.com", { type: "header", name: "x-api-key" }, { headers: { "anthropic-version": "2026-10-21" } }],
   ["Cloudflare", "cloudflare", "https://api.cloudflare.com/client/v4", { type: "bearer" }],
   ["DigitalOcean", "digitalocean", "https://api.digitalocean.com/v2", { type: "bearer" }],
   ["GitHub", "github", "https://api.github.com", { type: "bearer" }],
@@ -34,11 +35,13 @@ const SERVICES = [
   ["Linear", "linear", "https://api.linear.app", { type: "header", name: "Authorization" }],
   ["Neon", "neon", "https://console.neon.tech/api/v2", { type: "bearer" }],
   ["Netlify", "netlify", "https://api.netlify.com/api/v1", { type: "bearer" }],
+  ["Notion", "notion", "https://api.notion.com", { type: "bearer" }, { headers: { "Notion-Version": "2026-12-01" } }],
   ["OpenAI", "openai", "https://api.openai.com/v1", { type: "bearer" }],
   ["OpenRouter", "openrouter", "https://openrouter.ai/api/v1", { type: "bearer" }],
   ["Render", "render", "https://api.render.com/v1", { type: "bearer" }],
   ["Resend", "resend", "https://api.resend.com", { type: "bearer" }],
   ["Sentry", "sentry", "https://sentry.io/api/0", { type: "bearer" }],
+  ["Stripe", "stripe", "https://api.stripe.com", { type: "bearer" }, { form: true }],
   ["Supabase (management)", "supabase", "https://api.supabase.com", { type: "bearer" }],
   ["Vercel", "vercel", "https://api.vercel.com", { type: "bearer" }],
 ];
@@ -621,6 +624,20 @@ function editPanel(title, { action, act, body, remove }) {
   });
 }
 
+const headerLines = (headers) => Object.entries(headers ?? {}).map(([name, value]) => `${name}: ${value}`).join("\n");
+
+/** The broker checks the names and values when the secret is saved. */
+function parseHeaders(text) {
+  const headers = {};
+  for (const line of text.split("\n").filter((l) => l.trim())) {
+    const at = line.indexOf(":");
+    const name = line.slice(0, at).trim();
+    if (at < 0 || Object.hasOwn(headers, name)) throw "Write each header as Name: value, each name once.";
+    headers[name] = line.slice(at + 1).trim();
+  }
+  return headers;
+}
+
 function secretPanel(s, wanted) {
   const isNew = !s;
   const guess = wanted && SERVICES.find(([label]) => wanted.service.toLowerCase().includes(label.split(" ")[0].toLowerCase()));
@@ -636,6 +653,8 @@ function secretPanel(s, wanted) {
     how: select([["bearer", "Authorization: Bearer (most APIs)"], ["header", "Another header"], ["basic", "User name and password"], ["query", "In the address (?key=...)"]], send.type),
     how_name: input({ value: send.name ?? send.username ?? "" }),
     prefix: input({ value: send.prefix ?? "", placeholder: "Nothing" }),
+    headers: h("textarea", { value: headerLines(s?.headers), spellcheck: false, placeholder: "anthropic-version: 2026-10-21" }),
+    form: h("input", { type: "checkbox", checked: s?.form ?? false }),
   };
   const howName = h("span");
   const nameLabel = h("label", {}, howName, f.how_name);
@@ -651,12 +670,14 @@ function secretPanel(s, wanted) {
   const use = (i) => {
     const service = SERVICES[i];
     if (!service) return;
-    const [, name, url, how] = service;
+    const [, name, url, how, extra] = service;
     if (!f.name.value) f.name.value = freeName(name);
     f.base_url.value = url;
     f.how.value = how.type;
     f.how_name.value = how.name ?? "";
     f.prefix.value = "";
+    f.headers.value = headerLines(extra?.headers);
+    f.form.checked = extra?.form ?? false;
     showHow();
   };
   const service = select([["", "Something else"], ...SERVICES.map(([label], i) => [String(i), label])], "");
@@ -682,6 +703,8 @@ function secretPanel(s, wanted) {
         paths: f.paths.value.split("\n").map((p) => p.trim()).filter(Boolean),
         always_ask: f.always_ask.checked,
         send: how,
+        headers: parseHeaders(f.headers.value),
+        form: f.form.checked,
       },
       value: value || null,
       isNew,
@@ -712,6 +735,10 @@ function secretPanel(s, wanted) {
         h("label", {}, "How the API expects it", f.how),
         h("div", { className: "two" }, nameLabel, prefixLabel),
         h("label", {}, "Allowed paths ", h("span", { className: "dim" }, "One pattern per line. Empty: every path."), f.paths)),
+      h("details", { open: !!(f.headers.value || f.form.checked) },
+        h("summary", {}, "Advanced"),
+        h("label", {}, "Extra headers ", h("span", { className: "dim" }, "One per line, Name: value. Not encrypted and shown in questions: never put a secret here."), f.headers),
+        h("label", { className: "check" }, f.form, "Send request bodies as form data (not JSON)")),
       !isNew && h("h3", {}, "Used by"),
       !isNew && (users.length
         ? h("ul", { className: "plain" }, users.map((id) => h("li", {},

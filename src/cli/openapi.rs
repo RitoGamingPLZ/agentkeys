@@ -220,6 +220,8 @@ fn build_preset(api: OpenAPI, opts: FromOpenapiOptions<'_>) -> Result<Bootstrapp
         max_output_bytes: None,
         expose_as_tools: false,
         commands: vec![],
+        headers: Default::default(),
+        form: false,
     };
     Ok(Bootstrapped {
         spec_title: api.info.title,

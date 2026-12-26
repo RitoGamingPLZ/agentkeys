@@ -51,7 +51,14 @@ pub struct SecretEntry {
     /// Ask every time, even for a role that is set to `allow`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_ask: bool,
+    /// Send bodies as `application/x-www-form-urlencoded`, not JSON.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub form: bool,
     pub send: SendAs,
+    /// Fixed headers sent with every request. Not secret: kept and shown in
+    /// clear. Only the person sets them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
 }
 
 /// How the API expects the secret.
@@ -109,10 +116,10 @@ pub enum Level {
 
 impl SecretEntry {
     /// The entry in the OS credential store that holds the value. It names
-    /// everything that decides where the value may go, and the vault seals
-    /// the value to this name: under other settings there is no value.
+    /// everything that decides where and how the value may go, and the vault
+    /// seals the value to this name: under other settings there is no value.
     pub fn keychain_name(&self) -> String {
-        let settings = serde_json::to_vec(&(
+        let v1 = (
             "agentkeys binding v1",
             &self.name,
             &self.base_url,
@@ -120,8 +127,14 @@ impl SecretEntry {
             &self.project,
             &self.paths,
             self.always_ask,
-        ))
-        .expect("strings and a boolean always serialise");
+        );
+        // Without the newer settings the name stays what it was.
+        let settings = if self.headers.is_empty() && !self.form {
+            serde_json::to_vec(&v1)
+        } else {
+            serde_json::to_vec(&("agentkeys binding v2", v1, &self.headers, self.form))
+        }
+        .expect("strings and booleans always serialise");
         let hash = crate::hex(&Sha256::digest(settings));
         // '@' is in no secret's name.
         format!("secret/{}@{hash}", self.name)
@@ -152,6 +165,8 @@ impl SecretEntry {
             "approval": if auto { "auto" } else { "prompt" },
             "approval_window_seconds": (!self.always_ask).then_some(WINDOW_SECONDS),
             "max_response_bytes": MAX_ANSWER_BYTES,
+            "headers": self.headers,
+            "form": self.form,
         }))
         .map_err(|e| WardenError::Config(e.to_string()))
     }
@@ -307,4 +322,52 @@ pub fn check_name(what: &str, name: &str) -> Result<()> {
 
 fn bad<T>(message: String) -> Result<T> {
     Err(WardenError::Validation(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(extra: serde_json::Value) -> SecretEntry {
+        let mut v = json!({
+            "name": "shop",
+            "project": "web",
+            "base_url": "https://api.example.com",
+            "paths": ["/v1/.*"],
+            "send": { "type": "header", "name": "x-api-key" },
+        });
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Stored values are sealed to this name: an entry without the newer
+    /// settings must keep the one it had in 0.1.5.
+    #[test]
+    fn the_name_of_a_stored_value_does_not_change() {
+        assert_eq!(
+            entry(json!({})).keychain_name(),
+            "secret/shop@51dcc38cad3a776454b72355808f846faf473aaf757f7e3d7af01c91a66fba2a"
+        );
+    }
+
+    #[test]
+    fn each_newer_setting_changes_the_name() {
+        let old = entry(json!({})).keychain_name();
+        let form = entry(json!({ "form": true })).keychain_name();
+        let one = entry(json!({ "headers": { "x-v": "1" } })).keychain_name();
+        let two = entry(json!({ "headers": { "x-v": "2" } })).keychain_name();
+        let names = HashSet::from([old, form, one, two]);
+        assert_eq!(names.len(), 4);
+    }
+
+    #[test]
+    fn a_settings_file_of_0_1_5_loads_and_is_written_back_the_same() {
+        let file = "[[secret]]\nname = \"shop\"\nbase_url = \"https://api.example.com\"\n\n\
+                    [secret.send]\ntype = \"bearer\"\n";
+        let book: Book = toml::from_str(file).unwrap();
+        assert!(book.secret[0].headers.is_empty() && !book.secret[0].form);
+        assert_eq!(toml::to_string(&book).unwrap(), file);
+    }
 }

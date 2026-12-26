@@ -202,6 +202,13 @@ pub struct Preset {
     /// (`ssh_run`), instead of composing a command line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<NamedCommand>,
+    /// HTTP: fixed headers sent with every request, such as
+    /// `anthropic-version`. Not secret; see `headers::check_static_headers`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// HTTP: send a body as `application/x-www-form-urlencoded`, not JSON.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub form: bool,
 }
 
 impl Preset {
@@ -615,6 +622,12 @@ impl Config {
                     p.name
                 )));
             }
+            if p.preset_type != PresetType::Http && (!p.headers.is_empty() || p.form) {
+                return Err(WardenError::Validation(format!(
+                    "preset '{}': headers and form are for http presets",
+                    p.name
+                )));
+            }
             match p.preset_type {
                 PresetType::Http => self.validate_http(p, kc)?,
                 PresetType::Ssh => self.validate_ssh(p, kc)?,
@@ -740,6 +753,8 @@ impl Config {
                 }
             }
         }
+        crate::headers::check_static_headers(&p.headers, p.auth.as_ref())
+            .map_err(|e| WardenError::Validation(format!("preset '{}': {e}", p.name)))?;
         let names = auth.secrets();
         if names
             .iter()
@@ -1491,6 +1506,8 @@ mod tests {
                 max_output_bytes: None,
                 expose_as_tools: false,
                 commands: vec![],
+                headers: Default::default(),
+                form: false,
             }],
         };
         let s = toml::to_string(&cfg).unwrap();

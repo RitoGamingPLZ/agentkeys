@@ -58,8 +58,8 @@ win for `broker/` and `app/`):
 - Values of `secret/*` entries are encrypted under a random vault key,
   wrapped by a key derived from the person's password. The vault key is the
   one secret kept in memory between calls, only until the unlock ends.
-- A value is sealed to its name and to where it may go (address, how it is
-  sent, project, paths, `always_ask`). The settings file also carries a tag
+- A value is sealed to its name and to where and how it may go (address, how it is
+  sent, project, paths, `always_ask`, fixed headers, form). The settings file also carries a tag
   under a key derived from the vault key, checked at unlock.
 - While locked no secret is used and nothing is approved, viewed or changed.
 - The password is typed only in the app's own window: never in a terminal,

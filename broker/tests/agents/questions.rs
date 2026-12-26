@@ -32,7 +32,7 @@ async fn a_change_or_a_pause_ends_a_window() {
     let token = asker(&w);
     let agent = Agent::connect(&w, &token).await;
     let mut last = 0;
-    let ends: [&dyn Fn(); 3] = [
+    let ends: [&dyn Fn(); 4] = [
         &|| {
             w.broker.set_paused(true).unwrap();
             w.broker.set_paused(false).unwrap();
@@ -47,6 +47,13 @@ async fn a_change_or_a_pause_ends_a_window() {
         &|| {
             let mut s = secret("github", None, &w.api.uri());
             s.paths = vec!["/user".into()];
+            w.broker.save_secret(s, None, false).unwrap();
+        },
+        // Another way of sending is another approval.
+        &|| {
+            let mut s = secret("github", None, &w.api.uri());
+            s.form = true;
+            s.headers = BTreeMap::from([("x-version".into(), "1".into())]);
             w.broker.save_secret(s, None, false).unwrap();
         },
     ];

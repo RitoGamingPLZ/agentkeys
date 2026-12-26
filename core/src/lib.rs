@@ -13,6 +13,7 @@ pub mod commands;
 pub mod config;
 pub mod error;
 pub mod fslock;
+pub mod headers;
 pub mod keychain;
 pub mod limits;
 pub mod presets;

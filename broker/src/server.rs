@@ -583,6 +583,7 @@ async fn proxy(
     let caller = Caller {
         peer: ctx.request_context.peer.clone(),
         data: shown_data(args.query.as_ref(), args.body.as_ref()),
+        has_body: args.body.is_some(),
         waited,
         preset: args.preset_name.clone(),
         ticket,

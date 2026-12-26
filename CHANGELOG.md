@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- HTTP presets can have `headers` (fixed, not secret, headers that could redirect, reframe or re-authenticate a request are refused) and `form` (send the JSON object body as `application/x-www-form-urlencoded`). The agent can set neither.
+
 ## [0.6.2]
 
 From the audit of 6 December 2026. Its theme: an agent that can run the CLI also chooses how it runs — in a terminal it holds, on a config dir of its own, as a server of its own — and several human decisions could be made by it. See threat model T12 and `docs/security/security-audit-2026-12-06.md`.

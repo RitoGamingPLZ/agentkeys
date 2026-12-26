@@ -302,3 +302,21 @@ async fn a_credential_store_that_fails_is_not_taken_for_no_value() {
     *kc.get.lock().unwrap() = Some("secret/");
     assert!(broker.has_value(&github).unwrap());
 }
+
+#[tokio::test]
+async fn a_form_switch_or_header_edited_in_the_file_gets_no_value() {
+    for (from, to) in [
+        ("form = true\n", ""),
+        ("x-version = \"1\"", "x-version = \"2\""),
+    ] {
+        let mut w = world().await;
+        let mut s = secret("github", None, &w.api.uri());
+        s.form = true;
+        s.headers = BTreeMap::from([("x-version".into(), "1".into())]);
+        w.broker.save_secret(s, None, false).unwrap();
+        forge(&w, from, to);
+        restart(&mut w).await;
+        let github = w.broker.book().secret("github").unwrap().clone();
+        assert!(!w.broker.has_value(&github).unwrap(), "{from}");
+    }
+}

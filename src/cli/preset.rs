@@ -550,6 +550,8 @@ fn add(args: AddArgs, config_path: &Path, kc: &dyn KeychainStore) -> Result<()> 
         max_output_bytes: None,
         expose_as_tools: false,
         commands: vec![],
+        headers: Default::default(),
+        form: false,
     };
     if let Some(w) = unrestricted_paths_warning(&preset) {
         eprintln!("warning: {w}");
