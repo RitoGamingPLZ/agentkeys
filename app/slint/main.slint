@@ -60,9 +60,20 @@ component NavItem inherits Rectangle {
     if scope.has-focus: Ring { }
 }
 
+component Search inherits LineEdit {
+    in property <bool> blocked;
+    text <=> Ui.search;
+    enabled: !root.blocked;
+    placeholder-text: Ui.tab == "secrets" ? "Search secrets" : "Search roles";
+    accessible-label: self.placeholder-text;
+    edited => { Ui.searched(); }
+}
+
 component Shell inherits HorizontalLayout {
     in property <length> window-height;
     property <bool> narrow: self.width < 800px;
+    property <bool> short-row: self.width < 900px;
+    property <bool> searched-tab: Ui.tab == "secrets" || Ui.tab == "roles";
     property <bool> blocked: Ui.panel != "";
     Rectangle {
         width: root.narrow ? 156px : 188px;
@@ -122,14 +133,11 @@ component Shell inherits HorizontalLayout {
             Button { text: Ui.paused ? "Resume agents" : "Pause agents"; icon: Ui.paused ? Icons.play : Icons.pause; subtle: true; blocked: root.blocked; clicked => { Ui.command("pause"); } }
             Button { text: "Lock now"; icon: Icons.lock; subtle: true; blocked: root.blocked; clicked => { Ui.command("lock"); } }
             Rectangle { horizontal-stretch: 1; }
-            if Ui.tab == "secrets" || Ui.tab == "roles": LineEdit {
-                width: root.narrow ? 150px : 210px;
-                text <=> Ui.search;
-                enabled: !root.blocked;
-                placeholder-text: Ui.tab == "secrets" ? "Search secrets" : "Search roles";
-                accessible-label: self.placeholder-text;
-                edited => { Ui.searched(); }
-            }
+            if !root.short-row && root.searched-tab: Search { width: 210px; blocked: root.blocked; }
+        }
+        // Below this width the buttons and the search box do not share a row.
+        if root.short-row && root.searched-tab: HorizontalLayout {
+            Search { horizontal-stretch: 1; blocked: root.blocked; }
         }
         Rectangle { height: 1px; background: Look.line; }
         // Questions and banners: they scroll when they need more than the

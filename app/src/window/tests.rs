@@ -1169,3 +1169,17 @@ fn a_problem_offers_to_try_again() {
     w.press("Try again");
     assert!(w.text().contains("Lock now"));
 }
+
+#[test]
+fn nothing_is_cut_off_at_the_smallest_size() {
+    let w = start(Core::new("filled"));
+    for wide in [720.0, 880.0, 980.0] {
+        w.ui.window().set_size(LogicalSize::new(wide, 480.0));
+        w.settle();
+        for name in ["Add secret", "Lock now", "Search secrets"] {
+            let e = w.find(name);
+            let right = e.absolute_position().x + e.size().width;
+            assert!(right <= wide, "{name} ends at {right} of {wide}");
+        }
+    }
+}
