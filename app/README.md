@@ -107,6 +107,16 @@ gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
 5. When a role says *Ask me*, you get a question: allow once, allow for 15
    minutes, or deny. It shows what the agent sends. No answer in two minutes
    means no.
+6. **Give more roles** when a job needs it. The token's role is the default of
+   a session. An agent can ask for another role of the same project, and you
+   see why it asks and what that role may do. Choose *This session only*,
+   *Always* (every session with this role's token gets it) or *Deny*.
+
+A role's panel shows who is connected. There you can also add roles to one
+session (*Connected now*) or to every session (*Also gets*). A session may then
+do all that any of its roles allows. Roles added to one session end when the
+agent disconnects, when you lock or pause agentkeys, or when that role is
+deleted. This question is never asked in the agent's terminal.
 
 "Allow for 15 minutes" covers one secret, one agent session, and only reading
 or only changing things. Any change in the app, a lock or a pause ends it. After
@@ -237,6 +247,7 @@ Closing the window leaves only the small background core and its tray icon.
   command line tools do not go through it yet.
 - Keys that your own app needs to run (`.env`) are not its job.
 - One role can have 20 agent sessions and 5 waiting questions at a time.
+- Subagents use the main agent's connection, so they also get its extra roles.
 - An API's answer larger than 1 MB is left out whole, and the agent is told to
   ask for less.
 - No auto-update: check the releases page yourself.

@@ -1,7 +1,7 @@
 // Everything the main window shows and everything it can say to the program.
 // The program sets the properties and answers the callbacks.
 
-import { Notice, Again, SecretRow, RoleRow, EventRow, GrantRow } from "types.slint";
+import { Notice, Again, SecretRow, RoleRow, AlsoRow, SessionRow, EventRow, GrantRow } from "types.slint";
 
 export global Ui {
     // "", "problem", "new", "locked", "reset1", "reset2" or "app".
@@ -33,8 +33,8 @@ export global Ui {
     in property <int> look;
     // Questions: key, content height, visible height, width, scrolled by.
     callback looked(string, length, length, length, length);
-    // key and "once", "window", "deny", "done", "add", "change", "accept",
-    // "dismiss", "new-tokens", "close-list" or "connect:<role>".
+    // key and "once", "window", "always", "deny", "done", "add", "change",
+    // "accept", "dismiss", "new-tokens", "close-list" or "connect:<role>".
     callback notice(string, string);
 
     in property <[SecretRow]> secrets;
@@ -111,6 +111,14 @@ export global RoleForm {
     in-out property <bool> terminal;
     in property <string> status;
     in property <[GrantRow]> grants;
+    // The other roles of the project, and who is connected as this one.
+    in property <[AlsoRow]> also;
+    in property <[SessionRow]> sessions;
+    in property <string> extra-status;
+    // Role name, and whether every session gets it.
+    callback set-also(string, bool);
+    // Session, role name, and whether it has it.
+    callback set-session-role(string, string, bool);
     callback project-edited;
     callback set-terminal(bool);
     // Row, "read" or "write", and no, ask me or yes.

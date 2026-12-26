@@ -34,6 +34,7 @@ struct Core {
     secrets: Vec<Value>,
     roles: Vec<Value>,
     pending: Vec<Value>,
+    sessions: Vec<Value>,
     events: Vec<Value>,
     answered: Vec<(u64, Answer)>,
     next: u64,
@@ -65,6 +66,7 @@ impl Core {
             secrets: Vec::new(),
             roles: Vec::new(),
             pending: Vec::new(),
+            sessions: Vec::new(),
             events: Vec::new(),
             answered: Vec::new(),
             next: 1,
@@ -157,6 +159,9 @@ impl Core {
                 q = json!({"kind": "access", "service": "Vercel", "reason": "I need to read the build logs.", "url": "https://api.vercel.example.net"})
             }
             "unlock" => q = json!({"kind": "unlock", "expires_at": later(120)}),
+            "role" => {
+                q = json!({"kind": "role", "role": "shop/reader", "session": 7, "wanted": "shop/builder", "reason": "I have to deploy the fix.", "grants": {"github": {"read": "allow", "write": "ask"}}, "expires_at": later(120)})
+            }
             "hostile" => set(
                 &mut q,
                 json!({"client": "evil\u{202e}\u{200b}", "secret": "git**hub**\nAllowed", "data": "**bold** <b>x</b> \u{1b}[31m"}),
@@ -171,6 +176,10 @@ impl Core {
         self.pending.push(q);
     }
 
+    fn session(&mut self, id: u64, role: &str, client: &str, extra: &[&str]) {
+        self.sessions.push(json!({"id": id, "role": role, "client": client, "extra": extra, "opened_at": later(-600), "used_at": later(-125)}));
+    }
+
     fn overview(&self) -> Value {
         let unlocked = self.vault == "unlocked";
         let mut pending: Vec<&Value> = self
@@ -181,7 +190,8 @@ impl Core {
         let rank = |q: &Value| match q["kind"].as_str() {
             Some("unlock") => 0,
             Some("call") => 1,
-            _ => 2,
+            Some("role") => 2,
+            _ => 3,
         };
         pending.sort_by_key(|q| (rank(q), q["id"].as_u64()));
         let none: [Value; 0] = [];
@@ -197,6 +207,7 @@ impl Core {
             "roles": if unlocked { &self.roles[..] } else { &none },
             "pending": pending,
             "port_warning": self.port,
+            "sessions": if unlocked { &self.sessions[..] } else { &none },
         })
     }
 
@@ -316,6 +327,15 @@ impl Core {
             }
             Command::DismissPortWarning {} => self.port = false,
             Command::Retry {} => self.broken = false,
+            Command::SetSessionRoles { id, roles } => {
+                self.open()?;
+                let session = self.sessions.iter_mut().find(|s| s["id"] == id);
+                session.ok_or("That session has ended")?["extra"] = json!(roles);
+            }
+            Command::SetRoleAlso { id, also } => {
+                self.open()?;
+                self.role(&id)?["also"] = json!(also);
+            }
             Command::Pending {} | Command::ShowMain {} => {}
         }
         Ok(Value::Null)
@@ -753,6 +773,172 @@ fn locking_closes_an_open_panel() {
     w.change(|c| c.vault = "locked");
     assert_eq!(w.panel(), "");
     assert!(!w.text().contains("typed"));
+}
+
+#[test]
+fn a_role_question_is_answered_each_way_after_the_delay() {
+    let w = start(Core::new("filled"));
+    for (button, answer) in [
+        ("This session only", Answer::Once),
+        ("Always for shop/reader", Answer::Always),
+    ] {
+        w.change(|c| c.ask("role"));
+        let text = w.text();
+        for part in [
+            "shop/reader (claude-code 3.1.0) asks for the role shop/builder.",
+            "I have to deploy the fix.",
+            "github: read yes, change ask me",
+            "Always: every session with this role's token gets it.",
+            "if you do not answer.",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!w.enabled("This session only"));
+        assert!(!w.enabled("Always for shop/reader"));
+        let before = w.answered();
+        w.press(button);
+        assert_eq!(w.answered(), before, "the gate holds");
+        w.delay();
+        w.press(button);
+        assert_eq!(w.core.borrow().answered.last().unwrap().1, answer);
+    }
+    w.change(|c| c.ask("role"));
+    w.press("Deny");
+    assert_eq!(w.core.borrow().answered.last(), Some(&(3, Answer::Deny)));
+}
+
+#[test]
+fn a_role_that_gives_nothing_says_so() {
+    let w = start(Core::new("filled"));
+    w.change(|c| {
+        c.ask("role");
+        c.pending[0]["grants"] = json!({});
+    });
+    assert!(
+        w.text()
+            .contains("This role gives no access to any secret.")
+    );
+}
+
+#[test]
+fn each_role_says_who_is_connected() {
+    let w = start(Core::new("filled"));
+    w.press("Roles");
+    assert_eq!(w.text().matches("No agent connected").count(), 3);
+    w.change(|c| c.session(1, "shop/reader", "claude-code 3.1.0", &[]));
+    assert!(w.text().contains("claude-code 3.1.0, used 2 min ago\n"));
+    w.change(|c| c.sessions[0]["extra"] = json!(["shop/builder"]));
+    assert!(
+        w.text()
+            .contains("claude-code 3.1.0, used 2 min ago, + builder")
+    );
+    w.change(|c| {
+        c.session(2, "shop/reader", "codex", &[]);
+        c.session(3, "shop/reader", "", &[]);
+    });
+    assert!(w.text().contains("3 agents connected"));
+}
+
+/// A role's panel in a window tall enough for all of it: what is scrolled out
+/// of sight is not listed.
+fn open_tall(w: &Window, role: &str) {
+    w.ui.window().set_size(LogicalSize::new(980.0, 1400.0));
+    w.settle();
+    w.press(role);
+}
+
+#[test]
+fn a_session_gets_a_role_and_loses_it_at_once() {
+    let w = start(Core::new("filled"));
+    w.change(|c| c.session(7, "shop/reader", "claude-code 3.1.0", &[]));
+    w.press("Roles");
+    open_tall(&w, "shop/reader");
+    assert!(w.text().contains("used 2 min ago"));
+    assert!(
+        w.text()
+            .contains("Ends when the agent disconnects or you lock agentkeys.")
+    );
+    let boxed = |w: &Window| {
+        let label = "builder for claude-code 3.1.0";
+        let found = w.elements().into_iter().find(|e| {
+            e.accessible_label()
+                .is_some_and(|l| l.starts_with(label) && e.accessible_checked().is_some())
+        });
+        found.unwrap_or_else(|| panic!("no box in:\n{}", w.text()))
+    };
+    for (checked, extra) in [(true, json!(["shop/builder"])), (false, json!([]))] {
+        boxed(&w).invoke_accessible_default_action();
+        w.settle();
+        assert_eq!(w.core.borrow().sessions[0]["extra"], extra);
+        assert_eq!(boxed(&w).accessible_checked(), Some(checked));
+        assert!(w.text().contains("Saved."));
+    }
+    // A refused change goes back.
+    w.core.borrow_mut().sessions[0]["id"] = json!(8);
+    boxed(&w).invoke_accessible_default_action();
+    w.settle();
+    assert!(w.text().contains("That session has ended"), "{}", w.text());
+}
+
+#[test]
+fn also_roles_are_saved_and_every_session_has_them() {
+    let w = start(Core::new("filled"));
+    w.change(|c| c.session(7, "shop/reader", "codex", &[]));
+    w.press("Roles");
+    open_tall(&w, "shop/reader");
+    w.press("Also gets builder");
+    assert_eq!(w.core.borrow().roles[1]["also"], json!(["builder"]));
+    assert_eq!(w.find("Also gets builder").accessible_checked(), Some(true));
+    let of_session = w.elements().into_iter().find(|e| {
+        e.accessible_label()
+            .is_some_and(|l| l.starts_with("builder for codex"))
+            && e.accessible_checked().is_some()
+    });
+    let of_session = of_session.expect("the session's box");
+    assert_eq!(of_session.accessible_checked(), Some(true));
+    assert_eq!(of_session.accessible_enabled(), Some(false));
+    w.press("Also gets builder");
+    assert_eq!(w.core.borrow().roles[1]["also"], json!([]));
+    w.press("Close");
+    open_tall(&w, "blog/writer");
+    assert!(w.text().contains("There is no other role in this project."));
+    assert!(w.text().contains("No agent connected."));
+}
+
+#[test]
+fn new_sessions_leave_the_chosen_grants_alone() {
+    let w = start(Core::new("filled"));
+    w.press("Roles");
+    open_tall(&w, "shop/reader");
+    w.choose("github: change", 2);
+    w.change(|c| c.session(7, "shop/reader", "codex", &[]));
+    assert!(w.text().contains("codex"));
+    w.press("Also gets builder");
+    w.press("Save access");
+    assert_eq!(
+        w.core.borrow().roles[1]["grants"]["github"],
+        json!({"read": "allow", "write": "allow"})
+    );
+}
+
+#[test]
+fn what_an_agent_calls_itself_stays_plain_in_the_role_screens() {
+    let w = start(Core::new("filled"));
+    let hostile = "evil\u{202e}\n**x**";
+    w.change(|c| {
+        c.session(7, "shop/reader", hostile, &[]);
+        c.ask("role");
+        c.pending[0]["client"] = json!(hostile);
+        c.pending[0]["reason"] = json!("<b>y</b>\u{200b}");
+    });
+    let shown = "evil[U+202E] **x**";
+    assert!(w.text().contains(shown), "{}", w.text());
+    assert!(w.text().contains("<b>y</b>[U+200B]"));
+    w.press("Roles");
+    assert!(w.text().contains(&format!("{shown}, used")));
+    open_tall(&w, "shop/reader");
+    assert!(w.text().contains(&format!("builder for {shown}")));
+    assert!(!w.text().contains('\u{202e}'));
 }
 
 #[test]

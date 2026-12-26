@@ -57,6 +57,11 @@ impl Queue {
             (PendingKind::Access { .. }, PendingKind::Access { .. }) if old.id == next.id => {
                 Change::Same
             }
+            // What a role gives may be changed while it is asked for: then it
+            // is a new question, to be read again.
+            (role @ PendingKind::Role { .. }, new) if old.id == next.id && *role == new => {
+                Change::Same
+            }
             (_, kind) => {
                 self.shown = Some(Pending { kind, ..next });
                 Change::New
@@ -76,6 +81,7 @@ mod tests {
             id,
             role: "shop/builder".into(),
             client: "claude-code".into(),
+            session: Some(1),
             asked_at: Utc::now(),
             kind: PendingKind::Call {
                 secret: "github".into(),
@@ -98,6 +104,23 @@ mod tests {
             },
             ..call(id)
         }
+    }
+
+    #[test]
+    fn a_role_question_is_new_when_what_it_gives_changes() {
+        let role = |wanted: &str| Pending {
+            kind: PendingKind::Role {
+                wanted: wanted.into(),
+                reason: "why".into(),
+                grants: Default::default(),
+                expires_at: chrono::DateTime::UNIX_EPOCH,
+            },
+            ..call(1)
+        };
+        let mut queue = Queue::default();
+        assert_eq!(queue.take(vec![role("shop/a")]), Change::New);
+        assert_eq!(queue.take(vec![role("shop/a")]), Change::Same);
+        assert_eq!(queue.take(vec![role("shop/b")]), Change::New);
     }
 
     #[test]

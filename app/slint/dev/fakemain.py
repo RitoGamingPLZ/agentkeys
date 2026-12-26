@@ -28,8 +28,21 @@ def secrets():
 def roles():
     return [
         {"id": "shop/builder", "project": "shop", "name": "builder", "terminal": True, "grants": {"github": {"read": "allow", "write": "ask"}, "cloudflare": {"read": "ask", "write": "ask"}}},
-        {"id": "shop/reader", "project": "shop", "name": "reader", "terminal": False, "grants": {"github": {"read": "allow", "write": "off"}}},
+        {"id": "shop/deployer", "project": "shop", "name": "deployer", "terminal": True, "grants": {"cloudflare": {"read": "allow", "write": "ask"}}},
+        {"id": "shop/reader", "project": "shop", "name": "reader", "terminal": False, "also": ["builder"], "grants": {"github": {"read": "allow", "write": "off"}}},
         {"id": "blog/writer", "project": "blog", "name": "writer", "terminal": True, "grants": {}},
+    ]
+
+
+def session(sid, role, client, extra=()):
+    return {"id": sid, "role": role, "client": client, "extra": list(extra), "opened_at": when(-3600), "used_at": when(-130)}
+
+
+def sessions():
+    return [
+        session(7, "shop/reader", "claude-code 3.1.0", ["shop/deployer"]),
+        session(8, "shop/reader", "codex 0.140.0"),
+        session(9, "shop/builder", "claude-code 3.1.0", ["shop/deployer"]),
     ]
 
 
@@ -59,10 +72,14 @@ class MainCore(Core):
         self.vault = scene if scene in ("new", "locked") else "unlocked"
         empty = scene in ("new", "empty")
         self.secrets, self.roles, self.events = ([], [], []) if empty else (secrets(), roles(), events())
+        self.sessions = [] if empty else sessions()
         if scene == "long":
             self.secrets.append({"name": LONG, "description": LONG, "project": LONG, "base_url": f"https://{LONG}.example.com/{LONG}", "always_ask": True, "send": BEARER})
             self.roles.append({"id": f"{LONG}/{LONG}", "project": LONG, "name": LONG, "terminal": True,
                                "grants": {LONG: {"read": "allow", "write": "allow"}, "github": {"read": "ask", "write": "ask"}}})
+            self.roles.append({"id": f"{LONG}/a{LONG}", "project": LONG, "name": f"a{LONG}", "terminal": True, "grants": {}})
+            self.sessions = [session(i, f"{LONG}/a{LONG}", LONG, [f"{LONG}/{LONG}"]) for i in range(1, 4)]
+            self.sessions += [session(20 + i, f"{LONG}/{LONG}", f"agent {i}") for i in range(20)]
             self.events.insert(0, {"created_at": when(0), "session": f"{LONG}/{LONG}", "client": LONG, "preset": LONG,
                                    "summary": f"GET https://{LONG}.example.com/{LONG}", "decision": "denied"})
         super().__init__(program, args, open_window=False)
@@ -79,6 +96,7 @@ class MainCore(Core):
             "vault": self.vault, "unlocked_until": when(86400) if unlocked else None, "unlock_minutes": 1440,
             "secrets": self.secrets if unlocked else [], "roles": self.roles if unlocked else [],
             "pending": [q for q in self.pending if unlocked or q["kind"] != "call"], "port_warning": self.port,
+            "sessions": self.sessions if unlocked else [],
         }
 
     def read(self):
@@ -142,7 +160,9 @@ SHOTS = {
     "09-add-secret": ("filled", {}, [("click", (260, 109))]),
     "09b-advanced": ("filled", {}, [("click", (260, 109)), ("click", (556, 563))]),
     "10-roles": ("filled", {}, [("click", NAV["roles"])]),
-    "11-role-panel": ("filled", {}, [("click", NAV["roles"]), ("click", (248, 219))]),
+    "11-role-panel": ("filled", {}, [("click", NAV["roles"]), ("click", (248, 236))]),
+    "11b-reader-panel": ("filled", {}, [("click", NAV["roles"]), ("click", (248, 344))]),
+    "11c-reader-panel-end": ("filled", {}, [("click", NAV["roles"]), ("click", (248, 344)), ("wheel", (700, 400))]),
     "12-connect": ("filled", {}, [("click", NAV["roles"]), ("click", (248, 219)), ("key", "Return"), ("click", (584, 76)), ("click", (572, 649))]),
     "13-activity": ("filled", {}, [("click", NAV["activity"])]),
     "14-settings": ("filled", {}, [("click", NAV["settings"])]),
@@ -156,6 +176,9 @@ SHOTS = {
     "19-long-activity": ("long", {}, [("click", NAV["activity"])]),
     "20-problem": ("problem", {}, []),
     "21-hostile": ("filled", {"asks": ["hostile"]}, []),
+    "22-role-question": ("filled", {"asks": ["role"]}, []),
+    "23-long-role-question": ("long", {"asks": ["role-long"]}, []),
+    "24-long-role-panel-end": ("long", {}, [("click", NAV["roles"]), ("click", (248, 236)), ("wheel", (700, 400))]),
 }
 
 
@@ -173,6 +196,11 @@ def shots(program, out, names):
                     click(w, what)
                 elif kind == "key":
                     keys(what)
+                elif kind == "wheel":
+                    # To the end of the panel.
+                    x("mousemove", "--window", w, *what)
+                    x("click", "--repeat", "80", "--delay", "10", "5")
+                    time.sleep(0.5)
                 else:
                     x("type", what)
                     time.sleep(0.2)

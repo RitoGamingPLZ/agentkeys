@@ -17,11 +17,14 @@ export component Ask inherits Window {
     in-out property <int> shows;
     background: root.first-draw(root.shows) ? transparent : Look.surface;
 
-    /// "call", "access", "unlock" or nothing.
+    /// "call", "role", "access", "unlock" or nothing.
     in property <string> kind;
     in property <string> heading;
     in property <string> asker;
-    // The request line, or the address an agent gave.
+    // The role asked for and the role of the agent that asks.
+    in property <string> wanted;
+    in property <string> role;
+    // The request line, what a role gives, or the address an agent gave.
     in property <string> summary;
     // The data of a call, or the reason an agent gave.
     in property <string> payload;
@@ -111,13 +114,14 @@ export component Ask inherits Window {
                 quiet: true;
                 label: "The question";
                 seen: root.seen;
-                gated: root.kind == "call";
+                gated: root.kind == "call" || root.kind == "role";
                 pad-x: 20px;
                 pad-y: 14px;
                 looked => { root.looked(); }
 
                 if root.kind != "": Words { text: root.heading; font-size: 20px; font-weight: 600; }
-                if root.kind != "": HorizontalLayout {
+                // A role question's heading says who asks.
+                if root.kind != "" && root.kind != "role": HorizontalLayout {
                     spacing: 4px;
                     Text { text: "Asked by"; color: Look.ink; vertical-alignment: top; }
                     Words { text: root.asker; font-weight: 600; horizontal-stretch: 1; }
@@ -135,8 +139,10 @@ export component Ask inherits Window {
                 }
                 if root.kind == "call" && root.has-data: Code { text: root.payload; family: root.mono; }
 
-                if root.kind == "access": Heading { text: "The agent says why"; }
-                if root.kind == "access": Code { text: root.payload; family: root.mono; }
+                if root.kind == "access" || root.kind == "role": Heading { text: "The agent says why"; }
+                if root.kind == "access" || root.kind == "role": Code { text: root.payload; family: root.mono; }
+                if root.kind == "role": Heading { text: "What " + root.wanted + " may do"; }
+                if root.kind == "role": Words { text: root.summary; }
                 if root.kind == "access" && root.summary != "": Heading { text: "Address the agent gave"; }
                 if root.kind == "access" && root.summary != "": Code { text: root.summary; family: root.mono; }
                 if root.kind == "access" && root.summary != "": Small { text: "Check this address yourself before you use it."; }
@@ -211,6 +217,27 @@ export component Ask inherits Window {
                     }
                     if root.kind == "call" && root.scope-line != "": Small {
                         text: root.scope-line;
+                        horizontal-alignment: right;
+                    }
+                    if root.kind == "role": HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "Deny"; enabled: !root.busy; clicked => { root.answer("deny"); } }
+                        Rectangle { }
+                        Button {
+                            text: "Always for " + root.role;
+                            elides: true;
+                            enabled: root.allow-on;
+                            clicked => { root.answer("always"); }
+                        }
+                        Button {
+                            text: "This session only";
+                            primary: true;
+                            enabled: root.allow-on;
+                            clicked => { root.answer("once"); }
+                        }
+                    }
+                    if root.kind == "role": Small {
+                        text: "Always: every session with this role's token gets it.";
                         horizontal-alignment: right;
                     }
                     if root.kind == "access": HorizontalLayout {

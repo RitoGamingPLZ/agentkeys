@@ -12,7 +12,7 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,6 +52,26 @@ pub enum Answer {
     /// This and the session's next calls of this kind, for a while.
     Window,
     Deny,
+    /// For a role question: every session of the default role gets it.
+    Always,
+}
+
+/// "off", "ask" or "allow" for each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    #[serde(default)]
+    pub read: Level,
+    #[serde(default)]
+    pub write: Level,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    #[default]
+    Off,
+    Ask,
+    Allow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +90,9 @@ pub struct Pending {
     pub role: String,
     /// The agent program, as it named itself. May be empty.
     pub client: String,
+    /// The agent session that asks; `None`: none.
+    #[serde(default)]
+    pub session: Option<u64>,
     pub asked_at: DateTime<Utc>,
     #[serde(flatten)]
     pub kind: PendingKind,
@@ -92,6 +115,15 @@ pub enum PendingKind {
         expires_at: DateTime<Utc>,
         /// The agent's terminal is asking this too.
         in_terminal: bool,
+    },
+    /// The agent asks for another role of its project.
+    Role {
+        /// `project/role`.
+        wanted: String,
+        reason: String,
+        /// What that role may do now, by secret.
+        grants: BTreeMap<String, Grant>,
+        expires_at: DateTime<Utc>,
     },
     /// The agent needs a secret or access it does not have.
     Access {
@@ -198,6 +230,8 @@ commands! {
     ResetVault "reset_vault" {}
     SetRoleTerminal "set_role_terminal" { id: String, on: bool }
     DismissPortWarning "dismiss_port_warning" {}
+    SetSessionRoles "set_session_roles" { id: u64, roles: Vec<String> }
+    SetRoleAlso "set_role_also" { id: String, also: Vec<String> }
 }
 
 /// Never the arguments: they can hold a password.
@@ -574,6 +608,15 @@ mod tests {
         assert!(parse_request(Program::Window, lock.as_bytes()).is_ok());
         assert_eq!(refused(Program::Ask, lock).id, Some(1));
         for line in [
+            r#"{"id":1,"cmd":"set_session_roles","args":{"id":7,"roles":["shop/deployer"]}}"#,
+            r#"{"id":1,"cmd":"set_role_also","args":{"id":"shop/reader","also":["deployer"]}}"#,
+        ] {
+            assert!(parse_request(Program::Window, line.as_bytes()).is_ok());
+            let why = refused(Program::Ask, line).why;
+            assert_eq!(why, "this window may not do that", "{line}");
+        }
+        for line in [
+            r#"{"id":1,"cmd":"answer","args":{"id":2,"answer":"always"}}"#,
             r#"{"id":1,"cmd":"pending"}"#,
             r#"{"id":1,"cmd":"answer","args":{"id":2,"answer":"deny"}}"#,
             r#"{"id":1,"cmd":"unlock","args":{"password":"p"}}"#,
@@ -584,6 +627,28 @@ mod tests {
                 "{line}"
             );
         }
+    }
+
+    #[test]
+    fn a_role_question_is_read_as_the_core_writes_it() {
+        let text = r#"{"id":3,"role":"shop/reader","client":"claude-code","session":7,
+            "asked_at":"2026-12-26T10:00:00Z","kind":"role","wanted":"shop/deployer",
+            "reason":"to deploy","grants":{"vercel":{"read":"allow","write":"ask"}},
+            "expires_at":"2026-12-26T10:02:00Z"}"#;
+        let q: Pending = serde_json::from_str(text).unwrap();
+        assert_eq!(q.session, Some(7));
+        let PendingKind::Role { wanted, grants, .. } = &q.kind else {
+            panic!("{q:?}")
+        };
+        assert_eq!(wanted, "shop/deployer");
+        let grant = Grant {
+            read: Level::Allow,
+            write: Level::Ask,
+        };
+        assert_eq!(grants["vercel"], grant);
+        let none = text.replace("\"session\":7", "\"session\":null");
+        let q: Pending = serde_json::from_str(&none).unwrap();
+        assert_eq!(q.session, None);
     }
 
     #[test]

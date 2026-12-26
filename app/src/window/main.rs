@@ -64,6 +64,10 @@ fn wire(ui: &Main) {
     role.on_set_grant(|row, write, level| with(move |app, _| app.set_grant(row, write, level)));
     role.on_set_all(|kind| with(move |app, _| app.set_all(kind)));
     role.on_connect(|| with(|app, _| app.connect_role()));
+    role.on_set_also(|name, on| with(move |app, _| app.set_also(&name, on)));
+    role.on_set_session_role(|id, name, on| {
+        with(move |app, _| app.set_session_role(&id, &name, on))
+    });
     ui.global::<ConnectForm>()
         .on_picked(|| with(|app, _| app.picked_agent()));
 }
