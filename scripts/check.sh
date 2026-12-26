@@ -1,16 +1,14 @@
 #!/bin/sh
 # One-command local quality gate for agentkeys contributors and CI parity.
-# Usage: sh scripts/check.sh [--ui] [--smoke]
+# Usage: sh scripts/check.sh [--smoke]
 set -eu
 
-run_ui=0
 run_smoke=0
 for arg in "$@"; do
 	case "$arg" in
-	--ui) run_ui=1 ;;
 	--smoke) run_smoke=1 ;;
 	-h | --help)
-		echo "Usage: sh scripts/check.sh [--ui] [--smoke]"
+		echo "Usage: sh scripts/check.sh [--smoke]"
 		exit 0
 		;;
 	*)
@@ -66,17 +64,12 @@ sh packaging/agentkeys/test-install.sh
 
 if command -v jq >/dev/null 2>&1; then
 	echo "==> JSON manifests"
-	jq empty bucket/agentkeys.json app/tauri.conf.json .claude-plugin/marketplace.json plugins/agentkeys/.claude-plugin/plugin.json
+	jq empty bucket/agentkeys.json .claude-plugin/marketplace.json plugins/agentkeys/.claude-plugin/plugin.json
 fi
 
 if command -v ruby >/dev/null 2>&1; then
 	echo "==> Homebrew cask"
 	ruby -c Casks/agentkeys.rb
-fi
-
-if [ "$run_ui" = 1 ]; then
-	echo "==> Headless UI checks"
-	NO_SHOTS=1 node app/ui-dev/check.js
 fi
 
 if [ "$run_smoke" = 1 ]; then

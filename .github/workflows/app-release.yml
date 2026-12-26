@@ -31,9 +31,11 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  # Started by hand on any branch it only builds and tests the packages;
+  # publishing stays with main.
   build:
     name: build ${{ matrix.os }}
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -62,12 +64,19 @@ jobs:
         if: runner.os == 'Linux'
         run: >-
           sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y
-          libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
-          libxdo-dev libssl-dev libdbus-1-dev pkg-config patchelf file libxkbcommon-x11-0
+          libfontconfig1-dev libdbus-1-dev pkg-config file
+          libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libwayland-cursor0
+          libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2
           xvfb xauth dbus dbus-x11 gnome-keyring libfuse2
       - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
-          tool: tauri-cli@2.13.1,cargo-about@0.9.3
+          tool: cargo-about@0.9.3
+      # It makes the installers; see [package.metadata.packager] in
+      # app/Cargo.toml.
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version 0.11.8 --locked
+      - name: Get the packaging tools
+        run: sh packaging/agentkeys/package-tools.sh
       - name: Set the version
         run: sh packaging/agentkeys/set-version.sh "$VERSION"
       - name: List the licences of everything inside
@@ -75,15 +84,16 @@ jobs:
         run: |
           cargo about generate --locked --fail -c ../packaging/agentkeys/licences/about.toml \
             ../packaging/agentkeys/licences/third-party.hbs -o THIRD-PARTY.txt
-          { printf '\n%80s\n' '' | tr ' ' '='; echo 'Inter font'; echo; cat ui/fonts/LICENSE-Inter.txt; } >>THIRD-PARTY.txt
+          { printf '\n%80s\n' '' | tr ' ' '='; echo 'Inter font'; echo; cat slint/fonts/LICENSE-Inter.txt; } >>THIRD-PARTY.txt
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         working-directory: app
         run: |
-          cargo tauri build --ci --config ../packaging/agentkeys/licences/bundle.json --bundles nsis -- --locked
+          cargo build --locked --release
+          cargo packager --release --formats nsis --out-dir target/packages
           mkdir ../dist
-          cp target/release/bundle/nsis/*-setup.exe ../dist/agentkeys-windows-x64-setup.exe
+          cp target/packages/*-setup.exe ../dist/agentkeys-windows-x64-setup.exe
           mkdir portable
           cp target/release/agentkeys.exe target/release/agentkeys-window.exe \
             target/release/agentkeys-ask.exe LICENSE THIRD-PARTY.txt portable/
@@ -99,10 +109,17 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: app
         run: |
-          cargo tauri build --ci --config ../packaging/agentkeys/licences/bundle.json --bundles app,dmg -- --locked
+          cargo build --locked --release
+          # "hdiutil create" fails now and then with "Resource busy".
+          for attempt in 1 2 3 4 5; do
+            rm -rf target/packages
+            cargo packager --release --formats app,dmg --out-dir target/packages && break
+            [ "$attempt" -lt 5 ] || exit 1
+            sleep 15
+          done
           mkdir ../dist
-          cp target/release/bundle/dmg/*.dmg ../dist/agentkeys-macos-arm64.dmg
-          app=target/release/bundle/macos/agentkeys.app
+          cp target/packages/*.dmg ../dist/agentkeys-macos-arm64.dmg
+          app=target/packages/agentkeys.app
           codesign --verify --deep --strict "$app"
           for bin in agentkeys agentkeys-window agentkeys-ask; do
             test "$(lipo -archs "$app/Contents/MacOS/$bin")" = arm64
@@ -124,11 +141,14 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
+          # Put there by package-tools.sh.
+          LDAI_RUNTIME_FILE: /home/runner/.cache/.cargo-packager/AppImage/runtime-x86_64
         run: |
-          cargo tauri build --ci --config ../packaging/agentkeys/licences/bundle.json --bundles deb,appimage -- --locked
+          cargo build --locked --release
+          cargo packager --release --formats deb,appimage --out-dir target/packages
           mkdir ../dist
-          cp target/release/bundle/deb/*.deb ../dist/agentkeys-linux-x64.deb
-          cp target/release/bundle/appimage/*.AppImage ../dist/agentkeys-linux-x64.AppImage
+          cp target/packages/*.deb ../dist/agentkeys-linux-x64.deb
+          cp target/packages/*.AppImage ../dist/agentkeys-linux-x64.AppImage
           cp THIRD-PARTY.txt ../dist/
           cd ..
           cargo build --locked --release -p agentkeys-cli
@@ -146,6 +166,14 @@ jobs:
         timeout-minutes: 15
         run: |
           (cd dist && sha256sum agentkeys-* >SHA256SUMS)
+          # 0.1.5, the last one with a web view: the installer below has to
+          # upgrade it in place.
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/old-setup.exe" \
+            https://github.com/RitoGamingPLZ/agentkeys/releases/download/app-v0.1.5/agentkeys-windows-x64-setup.exe
+          echo "a5967cde67caaec7b8fb0a7820f4c09e7a037c84e9e672aa05c9821dfbd6590c  $RUNNER_TEMP/old-setup.exe" | sha256sum -c -
+          powershell -NoProfile -Command "Start-Process -Wait -FilePath \"$(cygpath -w "$RUNNER_TEMP/old-setup.exe")\" -ArgumentList '/S'"
+          test -f "$LOCALAPPDATA/agentkeys/agentkeys.exe"
+          powershell -NoProfile -Command "Set-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' agentkeys upgrade-test"
           python -m http.server 8765 --bind 127.0.0.1 --directory dist >/dev/null 2>&1 &
           server=$!
           curl -fsS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8765/SHA256SUMS
@@ -153,6 +181,7 @@ jobs:
           AGENTKEYS_DOWNLOAD_URL=http://127.0.0.1:8765 AGENTKEYS_INSTALL_DIR="$RUNNER_TEMP/cli-inst" powershell -NoProfile -ExecutionPolicy Bypass -File install-agentkeys.ps1 -Cli
           kill $server
           rm dist/SHA256SUMS
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging/agentkeys/check-install.ps1 -Version "$VERSION"
           "$RUNNER_TEMP/cli-inst/agentkeys-cli.exe" --version | grep -Fq "$VERSION"
           python packaging/agentkeys/smoke.py "$LOCALAPPDATA/agentkeys/agentkeys.exe"
           python packaging/agentkeys/battle.py "$LOCALAPPDATA/agentkeys/agentkeys.exe"
@@ -183,7 +212,7 @@ jobs:
         timeout-minutes: 15
         run: |
           APPIMAGE_EXTRACT_AND_RUN=1 sh packaging/agentkeys/smoke-linux.sh "$PWD/dist/agentkeys-linux-x64.AppImage"
-          sudo apt-get install -y ./dist/agentkeys-linux-x64.deb
+          sudo apt-get -o Acquire::Retries=5 install -y ./dist/agentkeys-linux-x64.deb
           sh packaging/agentkeys/smoke-linux.sh /usr/bin/agentkeys
           TEST=battle.py sh packaging/agentkeys/smoke-linux.sh /usr/bin/agentkeys
 
@@ -194,6 +223,7 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: github.ref == 'refs/heads/main'
     needs: [checks, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20

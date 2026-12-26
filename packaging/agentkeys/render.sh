@@ -66,7 +66,7 @@ cat >"$out/bucket/agentkeys.json" <<JSON
     "description": "Decide which AI agent may use which of your API keys",
     "homepage": "https://github.com/$repo",
     "license": "GPL-3.0-only",
-    "notes": "agentkeys is not signed yet. It needs the WebView2 runtime, which Windows 11 has.",
+    "notes": "agentkeys is not signed yet.",
     "architecture": {
         "64bit": {
             "url": "$zip_url/agentkeys-windows-x64-portable.zip",
