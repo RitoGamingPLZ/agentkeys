@@ -6,8 +6,8 @@ Publisher: @OWNER@
 PublisherUrl: https://github.com/@OWNER@
 PackageName: agentkeys
 PackageUrl: https://github.com/@REPO@
-License: Apache-2.0
-LicenseUrl: https://github.com/@REPO@/blob/main/LICENSE
+License: GPL-3.0-only
+LicenseUrl: https://github.com/@REPO@/blob/main/app/LICENSE
 ShortDescription: Decide which AI agent may use which of your API keys
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0

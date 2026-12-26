@@ -40,6 +40,11 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
+# The app is GPL-3.0-only. Only the app may be: core/, src/ and broker/
+# stay Apache-2.0, so no crate they use may be GPL.
+exceptions = [
+    { crate = "agentkeys", allow = ["GPL-3.0-only"] },
+]
 
 [bans]
 multiple-versions = "allow"

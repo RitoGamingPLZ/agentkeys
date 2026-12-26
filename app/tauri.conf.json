@@ -17,7 +17,7 @@
     "category": "DeveloperTool",
     "shortDescription": "Which agent may use which secret",
     "publisher": "agentkeys",
-    "license": "Apache-2.0",
+    "license": "GPL-3.0-only",
     "macOS": {
       "signingIdentity": "-",
       "minimumSystemVersion": "11.0"

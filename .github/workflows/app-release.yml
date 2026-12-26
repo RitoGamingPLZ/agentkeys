@@ -69,7 +69,8 @@ jobs:
           mkdir ../dist
           cp target/release/bundle/nsis/*-setup.exe ../dist/agentkeys-windows-x64-setup.exe
           mkdir portable
-          cp target/release/agentkeys.exe ../LICENSE portable/
+          cp target/release/agentkeys.exe LICENSE portable/
+          cp ../LICENSE portable/LICENSE-mcp-warden.txt
           powershell -NoProfile -Command "Compress-Archive -Path portable/* -DestinationPath ../dist/agentkeys-windows-x64-portable.zip"
       - name: Build (macOS, Apple chips only, ad-hoc signed)
         if: runner.os == 'macOS'
@@ -108,7 +109,7 @@ jobs:
           rm dist/SHA256SUMS
           python packaging/agentkeys/smoke.py "$LOCALAPPDATA/agentkeys/agentkeys.exe"
           mkdir "$RUNNER_TEMP/portable"
-          unzip -q dist/agentkeys-windows-x64-portable.zip -d "$RUNNER_TEMP/portable"
+          python -m zipfile -e dist/agentkeys-windows-x64-portable.zip "$RUNNER_TEMP/portable"
           python packaging/agentkeys/smoke.py "$RUNNER_TEMP/portable/agentkeys.exe"
       - name: Test the macOS cask and dmg
         if: runner.os == 'macOS'

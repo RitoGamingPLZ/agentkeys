@@ -1,6 +1,6 @@
 # agentkeys
 
-A small tray app that decides which AI agent may use which of your API keys. It is a fork of [mcp-warden](https://github.com/ermoluk/mcp-warden) (Apache-2.0); read **[app/README.md](app/README.md)** for the app. The rest of this page is mcp-warden's own README, for the command line tool agentkeys is built on.
+A small tray app that decides which AI agent may use which of your API keys. It is a fork of [mcp-warden](https://github.com/ermoluk/mcp-warden) (Apache-2.0); read **[app/README.md](app/README.md)** for the app. The app (`app/`) is [GPL-3.0-only](app/LICENSE); everything else here is [Apache-2.0](LICENSE). The rest of this page is mcp-warden's own README, for the command line tool agentkeys is built on.
 
 ## Install agentkeys
 

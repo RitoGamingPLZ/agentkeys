@@ -38,6 +38,9 @@ what it does. The layers:
 - `app/`: the Tauri app, a workspace of its own. Its screens are plain
   HTML, CSS and JavaScript in `app/ui/`, with no build step.
 
+Licences: `app/` is GPL-3.0-only (`app/LICENSE`), all the rest Apache-2.0.
+Never move code from `app/` into the other crates.
+
 Rules of the fork, on top of the invariants below (where they differ, these
 win for `broker/` and `app/`):
 

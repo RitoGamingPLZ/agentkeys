@@ -207,3 +207,9 @@ cargo build --release --manifest-path app/Cargo.toml
 
 Releases, signing and package managers:
 [packaging/agentkeys/README.md](../packaging/agentkeys/README.md).
+
+## Licence
+
+The app in `app/`, and so every agentkeys download, is
+[GPL-3.0-only](LICENSE). The parts it is built on, mcp-warden (`core/`,
+`src/`) and `broker/`, are [Apache-2.0](../LICENSE).
