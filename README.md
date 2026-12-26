@@ -8,7 +8,7 @@ The builds are **not signed** yet, so Windows and macOS warn you (see below).
 There is no auto-update and no telemetry. To update, quit agentkeys and use
 the same tool again (`brew upgrade`, `scoop update agentkeys`, or the script).
 
-**macOS (Intel and Apple silicon), Homebrew**
+**macOS (Apple chips, M1 or newer), Homebrew**
 
 ```bash
 brew tap RitoGamingPLZ/agentkeys https://github.com/RitoGamingPLZ/agentkeys
@@ -45,7 +45,7 @@ Both scripts check the SHA-256 of the download before they install it.
 |--------|------|
 | Windows installer | [agentkeys-windows-x64-setup.exe](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-setup.exe) |
 | Windows portable | [agentkeys-windows-x64-portable.zip](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-portable.zip) |
-| macOS | [agentkeys-macos-universal.dmg](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-macos-universal.dmg) |
+| macOS | [agentkeys-macos-arm64.dmg](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-macos-arm64.dmg) |
 | Linux, Debian and Ubuntu | [agentkeys-linux-x64.deb](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.deb) |
 | Linux, other | [agentkeys-linux-x64.AppImage](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.AppImage) |
 | Checksums | [SHA256SUMS](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/SHA256SUMS) |

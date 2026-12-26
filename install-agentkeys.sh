@@ -48,7 +48,11 @@ cleanup() {
 main() {
 	os=$(uname -s)
 	case "$os $(uname -m)" in
-	Darwin\ *) file=agentkeys-macos-universal.dmg ;;
+	Darwin\ *)
+		# Not uname: it says x86_64 in a terminal that runs under Rosetta.
+		[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || die "agentkeys needs a Mac with an Apple chip (M1 or newer)"
+		file=agentkeys-macos-arm64.dmg
+		;;
 	"Linux x86_64" | "Linux amd64") file=agentkeys-linux-x64.AppImage ;;
 	*) die "no build for $os $(uname -m) (on Windows use install-agentkeys.ps1)" ;;
 	esac

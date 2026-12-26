@@ -15,7 +15,7 @@ hash_of() {
 	printf '%s' "$h" | grep -Eqx '[0-9a-f]{64}' || { echo "no SHA-256 for $1 in $sums" >&2; exit 1; }
 	printf '%s' "$h"
 }
-dmg=$(hash_of agentkeys-macos-universal.dmg)
+dmg=$(hash_of agentkeys-macos-arm64.dmg)
 zip=$(hash_of agentkeys-windows-x64-portable.zip)
 
 # #{version} is Ruby's, filled in by Homebrew.
@@ -29,11 +29,12 @@ cask "agentkeys" do
   version "$version"
   sha256 "$dmg"
 
-  url "$cask_url/agentkeys-macos-universal.dmg"
+  url "$cask_url/agentkeys-macos-arm64.dmg"
   name "agentkeys"
   desc "Decide which AI agent may use which of your API keys"
   homepage "https://github.com/$repo"
 
+  depends_on arch: :arm64
   depends_on macos: :big_sur
 
   app "agentkeys.app"

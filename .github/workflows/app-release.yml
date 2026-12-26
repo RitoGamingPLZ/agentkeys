@@ -44,9 +44,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-      - name: Both Mac targets
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app
@@ -74,17 +71,16 @@ jobs:
           mkdir portable
           cp target/release/agentkeys.exe ../LICENSE portable/
           powershell -NoProfile -Command "Compress-Archive -Path portable/* -DestinationPath ../dist/agentkeys-windows-x64-portable.zip"
-      - name: Build (macOS, universal, ad-hoc signed)
+      - name: Build (macOS, Apple chips only, ad-hoc signed)
         if: runner.os == 'macOS'
         working-directory: app
         run: |
-          cargo tauri build --ci --target universal-apple-darwin --bundles app,dmg -- --locked
+          cargo tauri build --ci --bundles app,dmg -- --locked
           mkdir ../dist
-          cp target/universal-apple-darwin/release/bundle/dmg/*.dmg ../dist/agentkeys-macos-universal.dmg
-          app=target/universal-apple-darwin/release/bundle/macos/agentkeys.app
+          cp target/release/bundle/dmg/*.dmg ../dist/agentkeys-macos-arm64.dmg
+          app=target/release/bundle/macos/agentkeys.app
           codesign --verify --deep --strict "$app"
-          lipo -archs "$app/Contents/MacOS/agentkeys" | grep -q x86_64
-          lipo -archs "$app/Contents/MacOS/agentkeys" | grep -q arm64
+          test "$(lipo -archs "$app/Contents/MacOS/agentkeys")" = arm64
       - name: Build (Linux)
         if: runner.os == 'Linux'
         working-directory: app

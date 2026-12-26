@@ -3,11 +3,12 @@ cask "agentkeys" do
   version "0.0.0"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
-  url "https://github.com/RitoGamingPLZ/agentkeys/releases/download/app-v#{version}/agentkeys-macos-universal.dmg"
+  url "https://github.com/RitoGamingPLZ/agentkeys/releases/download/app-v#{version}/agentkeys-macos-arm64.dmg"
   name "agentkeys"
   desc "Decide which AI agent may use which of your API keys"
   homepage "https://github.com/RitoGamingPLZ/agentkeys"
 
+  depends_on arch: :arm64
   depends_on macos: :big_sur
 
   app "agentkeys.app"
