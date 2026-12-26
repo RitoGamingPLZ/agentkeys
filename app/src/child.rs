@@ -393,12 +393,7 @@ mod tests {
 
     #[test]
     fn only_listed_variables_are_passed() {
-        let given = [
-            "HOME",
-            "TEMP",
-            "LD_PRELOAD",
-            "GTK_MODULES",
-        ];
+        let given = ["HOME", "TEMP", "LD_PRELOAD", "GTK_MODULES"];
         let vars = given
             .iter()
             .map(|n| (OsString::from(n), OsString::from("x")));
