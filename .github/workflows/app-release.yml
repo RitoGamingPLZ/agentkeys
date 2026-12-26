@@ -114,6 +114,7 @@ jobs:
           kill $server
           rm dist/SHA256SUMS
           python packaging/agentkeys/smoke.py "$LOCALAPPDATA/agentkeys/agentkeys.exe"
+          python packaging/agentkeys/battle.py "$LOCALAPPDATA/agentkeys/agentkeys.exe"
           mkdir "$RUNNER_TEMP/portable"
           python -m zipfile -e dist/agentkeys-windows-x64-portable.zip "$RUNNER_TEMP/portable"
           python packaging/agentkeys/smoke.py "$RUNNER_TEMP/portable/agentkeys.exe"
@@ -135,6 +136,7 @@ jobs:
           # What the README tells people to do for this unsigned app.
           xattr -dr com.apple.quarantine /Applications/agentkeys.app
           sh packaging/agentkeys/smoke-macos.sh /Applications/agentkeys.app/Contents/MacOS/agentkeys
+          TEST=battle.py sh packaging/agentkeys/smoke-macos.sh /Applications/agentkeys.app/Contents/MacOS/agentkeys
       - name: Test the Linux packages
         if: runner.os == 'Linux'
         timeout-minutes: 15
@@ -142,6 +144,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 sh packaging/agentkeys/smoke-linux.sh "$PWD/dist/agentkeys-linux-x64.AppImage"
           sudo apt-get install -y ./dist/agentkeys-linux-x64.deb
           sh packaging/agentkeys/smoke-linux.sh /usr/bin/agentkeys
+          TEST=battle.py sh packaging/agentkeys/smoke-linux.sh /usr/bin/agentkeys
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

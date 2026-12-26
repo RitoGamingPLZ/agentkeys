@@ -13,4 +13,4 @@ security set-keychain-settings "$kc"
 security unlock-keychain -p smoke-test "$kc"
 security list-keychains -d user -s "$kc" login.keychain-db
 security default-keychain -d user -s "$kc"
-exec python3 "$here/smoke.py" "$@"
+exec python3 "$here/${TEST:-smoke.py}" "$@"

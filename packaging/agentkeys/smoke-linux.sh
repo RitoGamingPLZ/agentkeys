@@ -11,5 +11,5 @@ export WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
 # shellcheck disable=SC2016 # expanded by the inner shell
 exec xvfb-run -a dbus-run-session -- sh -ec '
 	printf %s smoke-test | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-	exec python3 "$0/smoke.py" "$@"
+	python3 "$0/${TEST:-smoke.py}" "$@"
 ' "$here" "$@"
