@@ -158,6 +158,36 @@ that comes in under a second does not count: the question goes to the app.
   role's terminal questions itself. Use **Always ask me** for important keys,
   or switch terminal answers off for the role.
 
+## Linux: the question window on Wayland
+
+On compositors with the layer shell protocol (`zwlr_layer_shell_v1`), the
+question appears above other windows, also above a full screen one, and does
+**not** take your keyboard. What you type keeps going to the program you were
+in.
+
+- To type the password, click the window first. It then keeps the keyboard
+  until you unlock, press **Esc** (gives it back) or close it. A click in
+  another window does not take it back.
+- A question to allow or deny never takes the keyboard: answer with the
+  pointer or by touch. There is no Tab, Enter or scroll key.
+- The window has its own close button. It cannot be moved. It is in the middle
+  of the screen that has the focus.
+- **Screen readers cannot read this window**, and input methods (IME) do not
+  work in its password field. Pasting does. To get an ordinary window as on
+  other desktops, set `AGENTKEYS_POPUP=window` for agentkeys (for example
+  `AGENTKEYS_POPUP=window agentkeys`) and quit and start it again. An ordinary
+  window may take the keyboard when it appears.
+
+| Compositor | State |
+|---|---|
+| Sway 1.7 and 1.10 (wlroots), without a screen | tested automatically |
+| KWin 6 (KDE), virtual screen | starts and draws; clicks and keys not tested |
+| Hyprland, river, labwc, Wayfire, niri, COSMIC | have the protocol; not tested |
+| GNOME, Weston, X11 | no layer shell: an ordinary window, as before |
+
+It needs `libxkbcommon.so.0`, which desktops have. Wayland libraries are only
+loaded on Wayland. The checks are in `app/slint/dev/wayland.py`.
+
 ## Where things are
 
 | What | Where |
@@ -214,8 +244,8 @@ Closing the window leaves only the small background core and its tray icon.
 
 ## Build from source
 
-Needs Rust. On Linux also `libfontconfig1-dev`, `libdbus-1-dev` and
-`pkg-config`, and to run it `libxkbcommon-x11-0`.
+Needs Rust. On Linux also `libfontconfig1-dev`, `libdbus-1-dev`,
+`libxkbcommon-dev` and `pkg-config`, and to run it `libxkbcommon-x11-0`.
 
 ```bash
 cargo build --release --manifest-path app/Cargo.toml
