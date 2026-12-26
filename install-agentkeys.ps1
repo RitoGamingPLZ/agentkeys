@@ -22,13 +22,13 @@ param(
 )
 
 & {
+    param([bool]$installCli)
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     # Windows PowerShell 5.1 may not offer TLS 1.2 by default.
     [Net.ServicePointManager]::SecurityProtocol =
         [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $installCli = $Cli.IsPresent -or ($env:AGENTKEYS_CLI -eq '1')
     $repo = 'RitoGamingPLZ/agentkeys'
     if (-not $installCli -and (Get-Process -Name agentkeys -ErrorAction SilentlyContinue)) {
         throw 'agentkeys install: agentkeys is running. Quit it from its tray icon, then run this again.'
@@ -84,4 +84,4 @@ param(
     } finally {
         Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue
     }
-}
+} -installCli ($Cli.IsPresent -or ($env:AGENTKEYS_CLI -eq '1'))

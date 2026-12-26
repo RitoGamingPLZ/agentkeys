@@ -178,8 +178,17 @@ def main():
         check(first.poll() is None, "the first app is still running")
         check(status() == 401, "the first app still serves")
         check(len(windows_of(first)) == 1, "there is still one window program")
-        # Only the core: its window program must end by itself.
-        first.kill()
+        # Only the core: on an AppImage `first` is the launcher, not the core.
+        if os.name == "nt":
+            first.kill()
+        else:
+            cores = [pid for pid, name, _ in measure.processes(first.pid)
+                     if name == "agentkeys"]
+            if cores:
+                for pid in cores:
+                    os.kill(pid, signal.SIGKILL)
+            else:
+                first.kill()
         check(wait_for(lambda: not windows_of(first)), "the window program ends with the core")
     except BaseException:
         log.seek(0)
