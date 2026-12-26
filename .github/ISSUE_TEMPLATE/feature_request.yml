@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose an improvement, integration, or agent workflow
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or friction
+      description: What slows you or your AI agent down?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Broker / policy (`broker/`, Apache-2.0)
+        - Headless CLI (`cli/`, Apache-2.0)
+        - Desktop app / Slint UI (`app/`, GPL-3.0-only)
+        - Agent skill / plugin / MCP setup
+        - Packaging / CI / docs

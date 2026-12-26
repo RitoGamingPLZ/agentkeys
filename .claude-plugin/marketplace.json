@@ -1,16 +1,24 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "mcp-warden",
-  "description": "mcp-warden: let AI coding agents use your credentials without ever seeing them.",
+  "name": "agentkeys",
+  "description": "agentkeys and mcp-warden: role-based local secret management for AI coding agents.",
   "owner": {
-    "name": "ermoluk",
-    "url": "https://github.com/ermoluk"
+    "name": "RitoGamingPLZ",
+    "url": "https://github.com/RitoGamingPLZ/agentkeys"
   },
   "plugins": [
     {
+      "name": "agentkeys",
+      "source": "./plugins/agentkeys",
+      "description": "Teaches Claude Code to use agentkeys role-scoped HTTP presets (list_presets, proxy_http, request_access) so API keys never enter your context window.",
+      "version": "0.1.0",
+      "category": "security",
+      "homepage": "https://github.com/RitoGamingPLZ/agentkeys"
+    },
+    {
       "name": "mcp-warden",
       "source": "./plugins/mcp-warden",
-      "description": "Let Claude Code use your API keys, SSH keys and database passwords without ever seeing them. Bundles the mcp-warden MCP server config, a skill that teaches Claude to call it, and a guided /mcp-warden:setup.",
+      "description": "Upstream mcp-warden plugin for CLI-managed HTTP, SSH and database presets.",
       "version": "0.6.2",
       "category": "security",
       "homepage": "https://github.com/ermoluk/mcp-warden"

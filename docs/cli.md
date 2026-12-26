@@ -1,0 +1,90 @@
+# Headless CLI Guide (`agentkeys-cli`)
+
+`agentkeys-cli` is the Apache-2.0 headless command-line interface and local MCP server for `agentkeys`. It shares the exact same encrypted vault (`agentkeys.toml` + OS credential store), roles, tokens, audit log, and loopback MCP server (`http://127.0.0.1:47321/mcp`) as the desktop app.
+
+Use it on SSH boxes, WSL, Linux servers without a desktop, or whenever you prefer managing keys from the terminal.
+
+## Install
+
+**macOS (Apple Silicon) or Linux (x64), no FUSE or GUI required:**
+
+```sh
+curl -fsSL https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.sh | sh -s -- --cli
+```
+
+**Windows (x64, PowerShell, no admin rights):**
+
+```powershell
+$env:AGENTKEYS_CLI=1; irm https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.ps1 | iex
+```
+
+**From source (Cargo):**
+
+```sh
+cargo install --locked --git https://github.com/RitoGamingPLZ/agentkeys --branch main agentkeys-cli
+```
+
+## Quickstart
+
+```sh
+# 1. Check your environment and OS credential store
+agentkeys-cli doctor
+agentkeys-cli status
+
+# 2. Initialize the encrypted vault (password typed hidden in terminal, 10+ chars)
+agentkeys-cli vault init
+
+# 3. Store an API key (value read hidden on TTY or from a single line on stdin)
+agentkeys-cli secret add github \
+  --url https://api.github.com \
+  --project shop \
+  --description "Issues and pull requests" \
+  --path "/repos/me/shop/.*"
+
+# 4. Create a role and print its one-time token + setup snippet
+agentkeys-cli role add shop/builder --client claude-code
+
+# 5. Grant read-only auto access and ask for writes
+agentkeys-cli role grant shop/builder github --read allow --write ask
+
+# 6. Run the local HTTP MCP server with interactive terminal approvals
+agentkeys-cli serve
+```
+
+## Command reference
+
+| Command | Description |
+|---|---|
+| `status [--json]` | Show vault state, data folder, lock state, and server reachability. Never reveals secret names or values while locked. |
+| `doctor` | Check the OS credential store, config file, outside-change flag, lock, and port `47321`. |
+| `vault init` | Create the vault password (interactive hidden TTY prompt only). |
+| `vault change-password` | Re-encrypt every stored secret under a new vault key and password. |
+| `vault set-timeout <60\|480\|1440\|7200>` | Choose how many minutes an unlock lasts. |
+| `vault accept-outside-change` | Accept external edits to `agentkeys.toml` and rotate all role tokens. |
+| `vault reset --yes` | Delete all stored key values and clear the password (keeps roles and settings). |
+| `secret list` | Unlock and list secret names, scopes, base URLs, and whether a value is stored. |
+| `secret add <name> --url <https://...> [...]` | Add (or `--update`) a secret. Supports `--send bearer\|header\|basic\|query`, `--path`, and `--always-ask`. |
+| `secret remove <name>` | Delete a secret and revoke it from every role. |
+| `role list` | Unlock and list roles, terminal switch state, and grants. |
+| `role add <project>/<name> [--no-terminal] [--client <c>]` | Create a role and print its one-time token and agent snippet. |
+| `role grant <project>/<name> <secret> [--read l] [--write l]` | Set `read` (GET/HEAD) and `write` (POST/PUT/PATCH/DELETE) to `off`, `ask`, or `allow`. |
+| `role terminal <project>/<name> <on\|off>` | Toggle MCP elicitation approvals inside the agent's terminal. |
+| `role token <project>/<name> [--client <c>]` | Rotate a role's token immediately and print the new snippet once. |
+| `role remove <project>/<name>` | Delete a role. |
+| `connect <project>/<name> [--client <c>] [--rotate] [--port <p>]` | Print MCP config for `claude-code`, `codex`, `t3-code`, `cursor`, `opencode`, `antigravity`, `windsurf`, `cline`, `kimi`, or `json`. |
+| `audit [--last <N>] [--json]` | Unlock and inspect recent decisions (`answered_in`: `app` or `terminal`). Never prints payloads or secrets. |
+| `pause` / `resume` | Stop or resume serving every agent. |
+| `serve [--port 47321]` | Run the loopback MCP server headless and answer approval prompts in the terminal (`a`, `w`, `d`). Locks on Ctrl+C. |
+
+Use `--dir <PATH>` on any command to target an isolated config folder.
+
+## Locking with the desktop app
+
+Both the desktop app (`agentkeys`) and `agentkeys-cli serve` hold an exclusive file lock (`agentkeys.lock`) in the data folder. Mutating CLI commands refuse to run while the desktop app or `serve` holds that lock, so `agentkeys.toml` is never overwritten by two processes at once. Stop the tray app or `serve` first, edit via CLI, then restart.
+
+## Security notes
+
+- Vault passwords are never accepted as command-line arguments or from piped stdin.
+- Secret values are never printed by any command.
+- `agentkeys-cli serve` listens on `127.0.0.1` only, checks `Host`, refuses any `Origin`, and requires a valid role bearer token.
+- Ctrl+C or `SIGTERM` locks the vault immediately before exiting.

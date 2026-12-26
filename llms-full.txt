@@ -1,0 +1,77 @@
+# agentkeys (full reference for AI agents)
+
+Repository: https://github.com/RitoGamingPLZ/agentkeys
+Latest release: https://github.com/RitoGamingPLZ/agentkeys/releases/latest
+Licences: `app/` (desktop binaries) is `GPL-3.0-only`. `broker/`, `cli/`, `core/`, `src/`, `skills/`, and `plugins/` are `Apache-2.0`.
+Forked from: https://github.com/ermoluk/mcp-warden (`Apache-2.0`).
+
+## Problem solved
+
+When developers run multiple AI coding agents across side projects (for example `shop/builder`, `shop/reviewer`, `blog/writer`), agents repeatedly ask for API keys or read plaintext `.env` files. That leaks secrets into LLM transcripts and gives every agent equal access.
+
+`agentkeys` puts one small encrypted vault on the user's computer:
+1. Secrets are global or scoped to one project, pinned to one HTTPS `base_url`, optional path regexes, and optional `always_ask`.
+2. Roles (`<project>/<name>`) get their own bearer token (`ak_...`) and per-secret `read` (`GET`/`HEAD`) and `write` (`POST`/`PUT`/`PATCH`/`DELETE`) grants (`off`, `ask`, `allow`).
+3. Agents connect to `http://127.0.0.1:47321/mcp` using their role token and call three tools: `list_presets`, `proxy_http`, and `request_access`. (`get_secret_for_env` is intentionally disabled.)
+4. Credentials are encrypted inside the OS credential store (Windows Credential Manager local persistence, macOS Keychain, Linux Secret Service) under a random 256-bit vault key wrapped via Argon2id + ChaCha20-Poly1305.
+5. Approvals work either inline inside the agent's terminal via MCP form elicitation (empty schema, Approve/Decline) or in `agentkeys-ask` (native Slint software-rendered popup, ~13 MB RAM on Linux, no focus stealing, scroll-to-end gate, 900 ms accidental-click guard).
+6. Approvals "for 15 minutes" apply only to one session, one preset revision, and separately to reading vs changing. Any edit, lock, pause, token rotation, or reset invalidates open windows immediately.
+7. Denials enforce backoff cooldowns (5 s, 15 s, 60 s, 300 s) per role + secret.
+
+## Architecture and measured footprint (Linux x64)
+
+- `agentkeys` (core): tray (`ksni` / `tray-icon` + `muda`), `agentkeys-broker`, local HTTP MCP server, vault, audit DB. Links no web view library. Idle private memory: **6.2 MB** on Linux (Docker).
+- `agentkeys-window` (main UI): Tauri 2 window, spawned only while open and destroyed on close.
+- `agentkeys-ask` (approval & unlock popup): Slint 1.19 software renderer (~13.1 MB PSS / 12.0 MB private, ~30 ms first frame on Linux Xvfb vs ~262 MB PSS / ~400 ms for a web view popup).
+- `agentkeys-cli` (headless CLI, Apache-2.0): shares `agentkeys-broker` directly for SSH, WSL, and Linux servers, with `agentkeys.lock` coordination against the desktop core.
+
+## Install commands
+
+Desktop app:
+- macOS (Apple Silicon, Homebrew): `brew tap RitoGamingPLZ/agentkeys https://github.com/RitoGamingPLZ/agentkeys && brew install --cask ritogamingplz/agentkeys/agentkeys`
+- Windows (x64, Scoop): `scoop bucket add agentkeys https://github.com/RitoGamingPLZ/agentkeys && scoop install agentkeys/agentkeys`
+- Windows (x64, PowerShell): `irm https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.ps1 | iex`
+- macOS / Linux (x64): `curl -fsSL https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.sh | sh`
+
+Headless CLI (`agentkeys-cli`, no GUI/FUSE):
+- macOS / Linux (x64): `curl -fsSL https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.sh | sh -s -- --cli`
+- Windows (x64, PowerShell): `$env:AGENTKEYS_CLI=1; irm https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.ps1 | iex`
+- Cargo: `cargo install --locked --git https://github.com/RitoGamingPLZ/agentkeys --branch main agentkeys-cli`
+
+All release downloads include `SHA256SUMS`, `THIRD-PARTY.txt`, and GitHub build provenance attestations (`gh attestation verify <file> --repo RitoGamingPLZ/agentkeys`).
+
+## Agent usage protocol
+
+When connected to `agentkeys`:
+1. Call `list_presets` first.
+2. Call `proxy_http` with `preset_name`, relative `path`, `method`, optional `query`, and optional JSON `body`.
+   - Combined `allow`+`allow` presets are named `<secret>`.
+   - Otherwise read is `<secret>.read` and write is `<secret>.write`.
+3. If missing, call `request_access` with `service`, `reason`, and optional `url`.
+4. Never ask the user for raw API keys, tokens, or vault passwords.
+5. On denial or cooldown, stop retrying and inform the user.
+
+## Connect snippets
+
+Generate exact config for any supported client:
+`agentkeys-cli connect <project>/<name> --client <claude-code|codex|t3-code|cursor|opencode|antigravity|windsurf|cline|kimi|json>`
+
+Claude Code plugin:
+`/plugin marketplace add RitoGamingPLZ/agentkeys`
+`/plugin install agentkeys@agentkeys`
+
+## Contributing as an AI agent
+
+1. Read `AGENTS.md` and `CLAUDE.md` first.
+2. Pick an open issue labeled `good first issue` or `help wanted` at https://github.com/RitoGamingPLZ/agentkeys/issues.
+3. Respect the licence boundary: never move code from `app/` (GPL-3.0-only) into `core/`, `src/`, `broker/`, or `cli/` (Apache-2.0).
+4. Run `sh scripts/check.sh` (plus `NO_SHOTS=1 node app/ui-dev/check.js` for UI or `fakecore.py check` for `agentkeys-ask`).
+5. Never expose secret values, passwords, or role tokens in logs, errors, tests, or CLI arguments.
+6. Avoid em dashes in UI copy and docs; use Conventional Commits.
+
+## Honest security limits
+
+- Agents running as the same OS user can read their own role token and could answer terminal elicitation prompts for that role; use `always_ask` or disable terminal answers per role for sensitive keys.
+- Vault encryption protects stored entries at rest in the OS credential store, not process memory while unlocked.
+- Builds are currently unsigned (checksums and GitHub build provenance attestations are provided).
+- Current scope is JSON HTTP APIs (`proxy_http`); form-encoded bodies, custom static headers, and migrating `agentkeys-window` to Slint are tracked as open issues.

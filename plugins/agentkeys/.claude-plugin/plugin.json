@@ -1,0 +1,12 @@
+{
+  "name": "agentkeys",
+  "description": "Teaches Claude Code to use agentkeys role-scoped API access instead of asking you to paste keys into chat.",
+  "version": "0.1.0",
+  "author": {
+    "name": "RitoGamingPLZ",
+    "url": "https://github.com/RitoGamingPLZ/agentkeys"
+  },
+  "homepage": "https://github.com/RitoGamingPLZ/agentkeys",
+  "repository": "https://github.com/RitoGamingPLZ/agentkeys",
+  "license": "Apache-2.0"
+}

@@ -1,12 +1,38 @@
 # agentkeys
 
-A small tray app that decides which AI agent may use which of your API keys. It is a fork of [mcp-warden](https://github.com/ermoluk/mcp-warden) (Apache-2.0); read **[app/README.md](app/README.md)** for the app. The app (`app/`) is [GPL-3.0-only](app/LICENSE); everything else here is [Apache-2.0](LICENSE). The rest of this page is mcp-warden's own README, for the command line tool agentkeys is built on.
+**Stop pasting API keys into AI agent chats.** `agentkeys` is a local-first, role-based secret manager and HTTP MCP broker for AI coding agents (Claude Code, Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, Kimi).
 
-## Install agentkeys
+Enter each key once in your encrypted OS credential store, assign scoped read/write permissions per role (`off`, `ask`, `allow`), and connect your agents over loopback HTTP (`http://127.0.0.1:47321/mcp`). Agents never see a credential value: `agentkeys` checks allow-lists, asks for approval when needed, injects the key server-side, and scrubs echoed keys from responses.
 
-The builds are **not signed** yet, so Windows and macOS warn you (see below).
-There is no auto-update and no telemetry. To update, quit agentkeys and use
-the same tool again (`brew upgrade`, `scoop update agentkeys`, or the script).
+Fork of [mcp-warden](https://github.com/ermoluk/mcp-warden) (Apache-2.0). The desktop app (`app/`) is [GPL-3.0-only](app/LICENSE); `broker/`, `cli/`, `core/`, `src/`, skills, and plugins are [Apache-2.0](LICENSE). Full desktop guide: **[app/README.md](app/README.md)**. Headless CLI guide: **[docs/cli.md](docs/cli.md)**.
+
+## Architecture
+
+```text
+  AI Coding Agents (Claude Code, Codex, T3 Code, Cursor, OpenCode, ...)
+          |  HTTP MCP + per-role bearer token (127.0.0.1:47321/mcp)
+          v
+  +-------------------------------------------------------------------+
+  |  Desktop mode (GPL-3.0-only)          Headless CLI (Apache-2.0)   |
+  |  agentkeys       (core, ~6 MB Linux)  agentkeys-cli serve         |
+  |   |- tray icon, no web view            |- interactive TTY prompts |
+  |   |- agentkeys-window (on demand)      |- scriptable setup        |
+  |   +- agentkeys-ask    (Slint popup)    +- SSH / WSL / servers     |
+  +-------------------------------------------------------------------+
+          |  shared agentkeys-broker (Apache-2.0)
+          v
+  Encrypted OS Credential Store (Argon2id + ChaCha20-Poly1305) + audit.db
+```
+
+- **Tiny always-running core:** no web view linked into `agentkeys` or `agentkeys-ask` (verified in CI by `packaging/agentkeys/linked.py`). On Linux, the idle core uses ~6.2 MB private memory; the native Slint popup uses ~13 MB and opens in ~30 ms.
+- **Role-based scopes:** global or per-project secrets, separate read (`GET`/`HEAD`) and change (`POST`/`PUT`/`PATCH`/`DELETE`) levels (`off`, `ask`, `allow`).
+- **Dual approval paths:** native `agentkeys-ask` popup or inline in the agent's own terminal via MCP elicitation (disabled per role or per secret with `always_ask`).
+- **Zero keys in context:** `get_secret_for_env` stays off. Echoed credentials are redacted from responses. Passwords live only in the app window or masked TTY prompt.
+
+## Install desktop app
+
+The builds are **not signed** yet, so Windows and macOS warn you (see [app/README.md](app/README.md#first-start-of-an-unsigned-app)).
+There is no auto-update and no telemetry. To update, quit agentkeys and run the same command again.
 
 **macOS (Apple chips, M1 or newer), Homebrew**
 
@@ -14,9 +40,6 @@ the same tool again (`brew upgrade`, `scoop update agentkeys`, or the script).
 brew tap RitoGamingPLZ/agentkeys https://github.com/RitoGamingPLZ/agentkeys
 brew install --cask ritogamingplz/agentkeys/agentkeys
 ```
-
-Use the full name in the second line: Homebrew only runs a cask from another
-repository when you name it like this (or after `brew trust`).
 
 **Windows x64, Scoop** (portable build)
 
@@ -37,62 +60,91 @@ irm https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-
 curl -fsSL https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.sh | sh
 ```
 
-Both scripts check the SHA-256 of the download before they install it.
+## Install headless CLI (`agentkeys-cli`)
 
-**Direct download**
+No GUI, no FUSE, Apache-2.0 licensed. Great for SSH, WSL, and Linux servers.
+
+```bash
+# macOS (arm64) or Linux (x64)
+curl -fsSL https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.sh | sh -s -- --cli
+```
+
+```powershell
+# Windows (x64, PowerShell)
+$env:AGENTKEYS_CLI=1; irm https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/install-agentkeys.ps1 | iex
+```
+
+```bash
+# From source with Cargo
+cargo install --locked --git https://github.com/RitoGamingPLZ/agentkeys --branch main agentkeys-cli
+```
+
+All installers check SHA-256 checksums before installing. See [docs/cli.md](docs/cli.md) for usage.
+
+## Connect your AI agent
+
+Create a role in the desktop app or with `agentkeys-cli role add shop/builder`, then follow the copy-paste guide in **[docs/agent-setup.md](docs/agent-setup.md)** for:
+
+- Claude Code & T3 Code
+- OpenAI Codex & T3 Code
+- Cursor
+- OpenCode
+- Antigravity
+- Windsurf
+- Cline
+- Kimi
+- Generic HTTP MCP clients
+
+Or install the Claude Code plugin to teach your agent to stop asking for raw API keys:
+
+```text
+/plugin marketplace add RitoGamingPLZ/agentkeys
+/plugin install agentkeys@agentkeys
+```
+
+## Direct downloads
 
 | System | File |
 |--------|------|
 | Windows installer | [agentkeys-windows-x64-setup.exe](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-setup.exe) |
 | Windows portable | [agentkeys-windows-x64-portable.zip](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-windows-x64-portable.zip) |
-| macOS | [agentkeys-macos-arm64.dmg](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-macos-arm64.dmg) |
+| Windows headless CLI | [agentkeys-cli-windows-x64.zip](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-cli-windows-x64.zip) |
+| macOS (Apple Silicon) | [agentkeys-macos-arm64.dmg](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-macos-arm64.dmg) |
+| macOS headless CLI | [agentkeys-cli-macos-arm64.tar.gz](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-cli-macos-arm64.tar.gz) |
 | Linux, Debian and Ubuntu | [agentkeys-linux-x64.deb](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.deb) |
-| Linux, other | [agentkeys-linux-x64.AppImage](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.AppImage) |
+| Linux, other (AppImage) | [agentkeys-linux-x64.AppImage](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-linux-x64.AppImage) |
+| Linux headless CLI | [agentkeys-cli-linux-x64.tar.gz](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/agentkeys-cli-linux-x64.tar.gz) |
 | Checksums | [SHA256SUMS](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/SHA256SUMS) |
+| Third-party licences | [THIRD-PARTY.txt](https://github.com/RitoGamingPLZ/agentkeys/releases/latest/download/THIRD-PARTY.txt) |
 
-Linux needs a Secret Service keyring (GNOME Keyring or KWallet). The files are
-built on Ubuntu 22.04 and need a system at least that new. The AppImage also
-needs FUSE 2 (`libfuse2` or `libfuse2t64`).
-
-### First start of an unsigned app
-
-- **Windows:** if you downloaded the file in a browser, SmartScreen says
-  "Windows protected your PC". Click **More info**, then **Run anyway**. If
-  *Smart App Control* is on, Windows blocks unsigned apps and there is no
-  button to allow one. Then agentkeys does not run on that computer for now.
-- **macOS:** open the app once. macOS blocks it. Go to **System Settings >
-  Privacy & Security**, scroll down and click **Open Anyway** (the button stays
-  for about an hour). Or run
-  `xattr -dr com.apple.quarantine /Applications/agentkeys.app`.
-  You may have to do this again after each update.
-
-The scripts do not set the "downloaded from the internet" mark, so these
-warnings usually do not appear. Nobody checked the app for you then: the
-checksum is your check.
+Linux desktop needs a Secret Service keyring (GNOME Keyring or KWallet) and is built on Ubuntu 22.04. The AppImage also needs FUSE 2 (`libfuse2` or `libfuse2t64`).
 
 ### Check a download
-
-Put the file and `SHA256SUMS` in one folder.
 
 ```bash
 sha256sum --ignore-missing -c SHA256SUMS      # Linux
 shasum -a 256 --ignore-missing -c SHA256SUMS  # macOS
+gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
 ```
 
 ```powershell
 Get-FileHash .\agentkeys-windows-x64-setup.exe   # compare with SHA256SUMS
 ```
 
-A checksum only shows the file arrived complete. To check that GitHub Actions
-built it from this repository, use the [GitHub CLI](https://cli.github.com):
+## For AI agents and contributors
 
-```bash
-gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
-```
+- **[llms.txt](llms.txt)** and **[llms-full.txt](llms-full.txt)**: structured, machine-readable overview for AI agents and crawlers.
+- **[skills/agentkeys/SKILL.md](skills/agentkeys/SKILL.md)**: reusable Agent Skill for calling `list_presets`, `proxy_http`, and `request_access`.
+- **[AGENTS.md](AGENTS.md)**: repository layout, licence boundary, security invariants, and verification commands for coding agents.
+- **[CONTRIBUTING.md](CONTRIBUTING.md)**: human and AI contributor guide and PR checklist (`sh scripts/check.sh`).
+- **[SECURITY.md](SECURITY.md)**: private vulnerability reporting and security scope.
+- **[Discussions](https://github.com/RitoGamingPLZ/agentkeys/discussions)** and **[good first issues](https://github.com/RitoGamingPLZ/agentkeys/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)**.
 
 ---
 
 # mcp-warden
+
+The sections below are upstream `mcp-warden`'s README, for the underlying CLI tool and library `agentkeys` is built on.
 
 > A local-first credential broker for the Model Context Protocol — lets any AI coding agent (Claude Code, Cursor, Cline, Codex, Continue, Zed) take real actions without ever seeing your secrets.
 

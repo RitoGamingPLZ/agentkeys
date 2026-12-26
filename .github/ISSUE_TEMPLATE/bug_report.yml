@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a bug in agentkeys or agentkeys-cli
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do NOT paste API keys, passwords, role tokens, or private request bodies.
+        For security vulnerabilities, use GitHub's private Security advisory tab instead.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Desktop core (`agentkeys`)
+        - Main window (`agentkeys-window`)
+        - Native popup (`agentkeys-ask`)
+        - Headless CLI (`agentkeys-cli`)
+        - Installer / packaging / CI
+        - Docs / skill / plugin
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and architecture
+      placeholder: Windows 11 x64 / macOS 26 arm64 / Ubuntu 24.04 x64
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: app-v0.1.x or commit SHA
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: 1. Start agentkeys ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
