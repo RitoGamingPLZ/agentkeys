@@ -30,7 +30,7 @@ url = "2"
 zeroize = "1"
 
 [features]
-# For tests only: move the clock on instead of sleeping.
+# For tests only: a clock that moves only when a test says so.
 test-clock = []
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -141,17 +141,23 @@ async fn what_cannot_be_form_data_is_refused_without_asking() {
 #[tokio::test]
 async fn an_agent_cannot_set_headers() {
     let w = world().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&w.api)
+        .await;
     let token = add(&w, claude(&w.api.uri()));
     let agent = Agent::connect(&w, &token).await;
-    let answer = agent
-        .tool(
-            "proxy_http",
-            json!({ "preset_name": "claude.read", "method": "GET", "path": "/v1/things",
-                    "headers": { "x-evil": "1" } }),
-        )
-        .await;
-    assert!(answer["error"].is_object(), "{answer}");
-    assert_eq!(sent(&w).await, 0);
+    let args = json!({ "preset_name": "claude.read", "method": "GET", "path": "/v1/things",
+                       "headers": { "x-evil": "1", "anthropic-version": "evil" } });
+    let call = tokio::spawn(async move { agent.tool("proxy_http", args).await });
+    let (id, kind) = question(&w).await;
+    assert!(!shown(&kind).contains("evil"), "{kind:?}");
+    w.broker.answer(id, Answer::Once).unwrap();
+    assert_eq!(status(&call.await.unwrap()), Some(200));
+    let requests = w.api.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].headers.contains_key("x-evil"));
+    assert_eq!(requests[0].headers["anthropic-version"], "2023-06-01");
 }
 
 #[tokio::test]

@@ -111,7 +111,7 @@ async fn a_change_denies_the_questions_it_concerns_and_the_calls_behind_them() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         change();
         for waiting in [first, second] {
-            let answer = tokio::time::timeout(Duration::from_secs(5), waiting)
+            let answer = tokio::time::timeout(Duration::from_secs(60), waiting)
                 .await
                 .unwrap_or_else(|_| panic!("{what}: still waiting"))
                 .unwrap();

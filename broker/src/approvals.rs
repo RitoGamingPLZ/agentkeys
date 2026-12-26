@@ -201,9 +201,10 @@ pub struct Approvals {
     cooldowns: Mutex<Cooldowns>,
     /// Bumped whenever the list, the vault or the settings change.
     changed: watch::Sender<u64>,
-    /// How far tests have moved this clock on.
+    /// In tests this clock stands still until they move it: on a slow computer
+    /// a denial would end while the test looks at it.
     #[cfg(feature = "test-clock")]
-    ahead: Mutex<Duration>,
+    clock: Mutex<Instant>,
 }
 
 impl Default for Approvals {
@@ -213,7 +214,7 @@ impl Default for Approvals {
             cooldowns: Mutex::default(),
             changed: watch::channel(0).0,
             #[cfg(feature = "test-clock")]
-            ahead: Mutex::default(),
+            clock: Mutex::new(Instant::now()),
         }
     }
 }
@@ -252,7 +253,7 @@ impl Approvals {
     /// The clock for how fast an answer came and how long a denial holds.
     fn now(&self) -> Instant {
         #[cfg(feature = "test-clock")]
-        return Instant::now() + *self.ahead.lock().unwrap();
+        return *self.clock.lock().unwrap();
         #[cfg(not(feature = "test-clock"))]
         Instant::now()
     }
@@ -260,7 +261,7 @@ impl Approvals {
     /// Let the time [`Approvals::now`] tells pass at once.
     #[cfg(feature = "test-clock")]
     pub fn advance_clock(&self, by: Duration) {
-        *self.ahead.lock().unwrap() += by;
+        *self.clock.lock().unwrap() += by;
     }
 
     /// How long until the oldest access request is dropped.

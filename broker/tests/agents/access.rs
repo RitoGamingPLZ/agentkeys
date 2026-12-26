@@ -301,7 +301,7 @@ async fn a_call_the_agent_gave_up_on_cannot_be_approved() {
                       "params": { "requestId": 1 } }),
         )
         .await;
-    for _ in 0..500 {
+    for _ in 0..PATIENCE {
         if w.broker.approvals.list().is_empty() {
             break;
         }
@@ -418,7 +418,7 @@ async fn listen(agent: &Agent) -> reqwest::Response {
 
 /// The server closes the stream without any further request.
 async fn ended(stream: &mut reqwest::Response) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         while let Ok(Some(_)) = stream.chunk().await {}
     })
     .await

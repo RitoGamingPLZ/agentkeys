@@ -7,8 +7,18 @@
 #[path = "../shared/mod.rs"]
 mod shared;
 
+/// The window on Wayland compositors with a layer shell.
+#[cfg(target_os = "linux")]
+mod layer;
+#[cfg(not(target_os = "linux"))]
+mod layer {
+    pub fn typing(_: bool) {}
+    pub fn release_keyboard() {}
+}
 mod logic;
 mod platform;
+#[cfg(target_os = "linux")]
+mod theme;
 
 use agentkeys_channel::{Answer, Client, Event, Hidden, Pending, PendingKind, Window};
 use chrono::Utc;
@@ -117,6 +127,7 @@ impl App {
         ui.set_countdown("".into());
         ui.set_busy(false);
         ui.set_asker(text::asker(q).into());
+        layer::typing(false);
         match &q.kind {
             PendingKind::Call {
                 secret,
@@ -156,6 +167,7 @@ impl App {
             PendingKind::Unlock { .. } => {
                 ui.set_heading("Unlock agentkeys".into());
                 ui.set_kind("unlock".into());
+                layer::typing(true);
             }
         }
         self.put_changing(ui);
@@ -212,6 +224,7 @@ impl App {
         }
         // Drops the screen, and with it anything typed.
         ui.set_kind("".into());
+        layer::typing(false);
         self.queue.shown = None;
     }
 
@@ -324,6 +337,39 @@ impl App {
     }
 }
 
+/// On the layer surface there is no window frame and no winit: the screen has
+/// a close button of its own, and the portal is asked for light or dark here.
+#[cfg(target_os = "linux")]
+fn bare(ui: &Ask) {
+    ui.set_bare(true);
+    ui.on_dismiss(|| {
+        let _ = slint::quit_event_loop();
+    });
+    let weak = ui.as_weak();
+    layer::on_note(move |note| match note {
+        // A click that was already on its way when it appeared must not
+        // approve.
+        layer::Note::Shown => with(|app, ui| app.arm(&ui)),
+        layer::Note::Height(height) => {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_window_height(height);
+            }
+        }
+        layer::Note::Keyboard => {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_focus_password();
+            }
+        }
+    });
+    let weak = ui.as_weak();
+    theme::watch(
+        move |dark| {
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.invoke_force_theme(dark));
+        },
+        |dark| ui.invoke_force_theme(dark),
+    );
+}
+
 /// Each time the window is made anew, its hooks are to run once more.
 fn hooks(ui: &Ask) {
     let weak = ui.as_weak();
@@ -411,15 +457,25 @@ fn run(core: Arc<Client>) -> Result<(), slint::PlatformError> {
     // SAFETY: no other thread of this program reads the environment yet; the
     // channel's only reads its pipe.
     unsafe { std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1") };
-    platform::event_loop(
-        slint::BackendSelector::new()
-            .backend_name("winit".into())
-            .renderer_name("software".into()),
-    )
-    .with_winit_window_attributes_hook(platform::attributes)
-    .select()?;
+    #[cfg(target_os = "linux")]
+    let layer_shell = layer::start();
+    #[cfg(not(target_os = "linux"))]
+    let layer_shell = false;
+    if !layer_shell {
+        platform::event_loop(
+            slint::BackendSelector::new()
+                .backend_name("winit".into())
+                .renderer_name("software".into()),
+        )
+        .with_winit_window_attributes_hook(platform::attributes)
+        .select()?;
+    }
     let ui = Ask::new()?;
     ui.set_mono(shared::mono_family().into());
+    #[cfg(target_os = "linux")]
+    if layer_shell {
+        bare(&ui);
+    }
     // For pictures of both; the system's setting otherwise.
     for arg in std::env::args() {
         match arg.as_str() {
@@ -428,7 +484,9 @@ fn run(core: Arc<Client>) -> Result<(), slint::PlatformError> {
             _ => {}
         }
     }
-    hooks(&ui);
+    if !layer_shell {
+        hooks(&ui);
+    }
 
     ui.on_looked(|| with(|app, ui| app.look(&ui)));
     ui.on_answer(|answer| {
@@ -441,6 +499,7 @@ fn run(core: Arc<Client>) -> Result<(), slint::PlatformError> {
     });
     ui.on_unlock_with(|password| with(|app, ui| app.unlock(&ui, password)));
     ui.on_show_main(|| {
+        layer::release_keyboard();
         with(|app, _| call(&app.core, Client::show_main, |_, _, _| {}));
     });
     // Closing answers nothing: the question stays open in the app.
