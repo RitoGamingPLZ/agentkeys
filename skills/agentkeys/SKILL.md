@@ -19,7 +19,7 @@ To connect another agent, the user runs `agentkeys-cli connect <project>/<name> 
    - Write grants appear as `<secret>.write`.
    - Combined `allow`+`allow` grants appear as `<secret>`.
 3. **If the task needs more access than `list_presets` shows**, call `request_role` with no arguments to list the other roles of your project, then with `role` and `reason` to ask for one. It waits for the user's answer (`granted`, `denied` or `timeout`). After `granted`, call `list_presets` again: preset names can change. The role lasts for this session.
-4. **If no preset or role matches**, call `request_access` with `service`, `reason`, and optional `url` (the user will review and verify the URL themselves). Never fall back to asking for raw keys in chat.
+4. **If no preset or role matches**, call `request_access` with `service` and `reason`. Add what you know: `url` (the user checks it themselves), `name` for the secret, `needs` (`read`, the default, or `change`), and `auth` (`bearer`, `header`, `basic`, `query`) with `auth_name` (header, user or parameter name). No argument takes a key. It waits for the user's answer: after `granted` or `done`, call `list_presets`; on `denied`, stop; on `waiting`, tell the user, then call `request_access` again with the same service to go on waiting, or `list_presets` when they say it is done. Never fall back to asking for raw keys in chat.
 
 ## Handling responses and errors
 

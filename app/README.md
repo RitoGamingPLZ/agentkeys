@@ -135,8 +135,33 @@ headers and send bodies as form data:
 Choosing one of these services fills them in. Header values are not secret:
 they are stored in clear and shown in every question.
 
+## When an agent needs a new key
+
 An agent that lacks access calls `request_access`, and the app shows you what it
-needs and why. You never paste a key into a chat.
+needs and why. **Add secret** opens the form with all but the key filled in. You
+paste the key, check the rest and press **Save** once. The secret is added, the
+role that asked gets it, and the waiting agent goes on. You never paste a key
+into a chat.
+
+The agent may say which service it needs, why, a name for the secret, whether it
+only reads or also changes things, how the API takes the key, and the API's
+address. The form fills in:
+
+- the name, and the project of the role that asked;
+- for a service agentkeys knows, its own address and way to send the key, not
+  what the agent says;
+- for another service, the way to send the key as the agent says;
+- the access for the role: *Ask me* for what was asked, *No* for the rest.
+  Every session of this role gets it.
+
+It never fills in the key or the description. It fills in the agent's address
+only when you click **Use this address**. For a known service with another
+address, the app says so and does not offer the button. Nor does it offer it for
+an address that is long or not plain to read.
+
+The agent waits up to two minutes and can call again to go on waiting. The
+request stays open for a day. **Done** closes it and tells the agent that you
+have seen to it. **Dismiss** in the question window refuses it.
 
 ## The password lock
 

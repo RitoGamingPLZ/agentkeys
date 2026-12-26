@@ -89,7 +89,10 @@ win for `broker/` and `app/`):
 - The server listens on loopback only, needs a role token, checks `Host` and
   refuses any `Origin`.
 - Text from an agent goes into the screens as text, never as HTML, and an
-  address an agent suggests is never filled in for the person.
+  address an agent suggests is filled in only when the person clicks.
+- No argument of an agent's tool takes a key. A secret added for a request is
+  saved with the access of the role that asked, in one change
+  (`add_requested_secret`).
 - A settings file changed outside the app, or one that has no password and was
   not left by a reset, serves nobody until accepted; accepting replaces every
   role token. So does a reset.

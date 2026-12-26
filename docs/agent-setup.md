@@ -272,6 +272,8 @@ Teach your agent to check `list_presets`, call `proxy_http`, use `request_role` 
 
 ## Verify the connection
 
+When a key is missing, the agent calls `request_access` and waits. In the app, **Add secret** opens the form with all but the key filled in: paste the key, check the address and the access, and save. The agent then goes on by itself.
+
 A token gives the agent one default role. When a task needs more, the agent calls `request_role` and you allow another role of the same project for that session, or always.
 
 Ask your agent: *"List the presets available through agentkeys."* It should call `list_presets` and show only the secrets granted to that role. No secret values are ever returned.
