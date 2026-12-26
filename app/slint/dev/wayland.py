@@ -150,8 +150,12 @@ class Sway:
                         SWAYSOCK=os.path.join(folder, ipc))
         self.env.pop("DISPLAY", None)
         self.pointer = Pointer(os.path.join(folder, display))
+        # Not `-o`: foot 1.11 (Ubuntu 22.04) leaves the colour out.
+        look = os.path.join(folder, "foot.ini")
+        with open(look, "w") as f:
+            f.write("[colors]\nbackground=008000\n")
         self.other = subprocess.Popen(
-            ["foot", "-o", "colors.background=008000", "-F", "sh", "-c",
+            ["foot", "-c", look, "-F", "sh", "-c",
              f"stty raw -echo; exec cat >> {self.typed}"],
             env=self.env, stdout=self.log, stderr=self.log)
         wait(lambda: os.path.exists(self.typed))
