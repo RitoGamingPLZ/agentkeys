@@ -3,7 +3,8 @@
 
 use crate::Core;
 use agentkeys_broker::{
-    Activity, Answer, Broker, Grant, Pending, PendingKind, SecretEntry, VaultState, server,
+    Activity, Answer, Broker, Grant, Pending, PendingKind, SecretEntry, SessionInfo, VaultState,
+    server,
 };
 use agentkeys_channel::{Command, Program, Window};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
@@ -54,7 +55,7 @@ struct Overview {
     secrets: Vec<SecretView>,
     roles: Vec<RoleView>,
     pending: Vec<Pending>,
-    sessions: Vec<Value>,
+    sessions: Vec<SessionInfo>,
     /// Another program had the server's port, and the person has not
     /// dismissed that.
     port_warning: bool,
@@ -107,7 +108,7 @@ pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
                 agentkeys_channel::Answer::Once => Answer::Once,
                 agentkeys_channel::Answer::Window => Answer::Window,
                 agentkeys_channel::Answer::Deny => Answer::Deny,
-                agentkeys_channel::Answer::Always => return not_connected(),
+                agentkeys_channel::Answer::Always => Answer::Always,
             };
             out(broker()?.answer(id, answer).map_err(say)?)
         }
@@ -162,12 +163,13 @@ pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
             out(broker()?.set_role_terminal(&id, on).map_err(say)?)
         }
         Command::DismissPortWarning {} => out(broker()?.dismiss_port_warning().map_err(say)?),
-        Command::SetSessionRoles { .. } | Command::SetRoleAlso { .. } => not_connected(),
+        Command::SetSessionRoles { id, roles } => {
+            out(broker()?.set_session_roles(id, roles).map_err(say)?)
+        }
+        Command::SetRoleAlso { id, also } => {
+            out(broker()?.set_role_also(&id, also).map_err(say)?)
+        }
     }
-}
-
-fn not_connected() -> Done<Value> {
-    Err("not connected yet".into())
 }
 
 fn out(value: impl Serialize) -> Done<Value> {
@@ -233,20 +235,26 @@ fn overview(core: &Arc<Core>) -> Overview {
                 name: r.name,
                 grants: r.grants,
                 terminal: r.terminal,
-                also: Vec::new(),
+                also: r.also,
             })
             .collect(),
         pending,
-        sessions: Vec::new(),
+        sessions: broker
+            .as_ref()
+            .filter(|_| unlocked)
+            .map(|b| b.sessions())
+            .unwrap_or_default(),
         port_warning: broker.as_ref().is_some_and(|b| b.port_warning()),
     }
 }
 
-/// The open questions, without those about calls while locked.
+/// The open questions, without those about calls and roles while locked.
 fn questions(broker: Option<&Arc<Broker>>, vault: VaultState) -> Vec<Pending> {
     let mut pending = broker.map(|b| b.approvals.list()).unwrap_or_default();
-    pending
-        .retain(|p| vault == VaultState::Unlocked || !matches!(p.kind, PendingKind::Call { .. }));
+    pending.retain(|p| {
+        vault == VaultState::Unlocked
+            || !matches!(p.kind, PendingKind::Call { .. } | PendingKind::Role { .. })
+    });
     pending
 }
 
