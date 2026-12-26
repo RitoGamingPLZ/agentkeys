@@ -38,6 +38,10 @@ export component Ask inherits Window {
     in property <bool> allow-on;
     in property <string> error;
 
+    // No window frame around it: it has its own close button and border.
+    in property <bool> bare;
+    callback dismiss;
+
     // What is on screen, for the rule of when "allow" works.
     out property <length> tall: box.tall;
     out property <length> room: box.room;
@@ -89,6 +93,13 @@ export component Ask inherits Window {
                     font-size: 12.5px;
                     vertical-alignment: center;
                 }
+                if root.bare: Button {
+                    label: "Close";
+                    icon: Icons.close;
+                    subtle: true;
+                    small: true;
+                    clicked => { root.dismiss(); }
+                }
             }
             Rectangle { height: 1px; background: Look.line; }
 
@@ -134,6 +145,7 @@ export component Ask inherits Window {
                     init => { pw.focus(); }
                     Words { text: "agentkeys is locked and an agent is waiting. If it needs your OK, you are asked next."; }
                     Words { text: "Password"; font-weight: 600; }
+                    if root.bare: Small { text: "Click the field first. Until then, what you type goes where it went before."; }
                     pw := LineEdit {
                         input-type: password;
                         accessible-label: "Password";
@@ -207,4 +219,5 @@ export component Ask inherits Window {
             }
         }
     }
+    if root.bare: Rectangle { border-width: 1px; border-color: Look.control; }
 }

@@ -40,6 +40,9 @@ const PASSED: &[&str] = &[
     "DBUS_SESSION_BUS_ADDRESS",
     "AT_SPI_BUS_ADDRESS",
     "NO_AT_BRIDGE",
+    // `window`: an ordinary question window also where there is a layer shell.
+    // It gives no program anything that unsetting WAYLAND_DISPLAY would not.
+    "AGENTKEYS_POPUP",
 ];
 
 #[cfg(target_os = "macos")]
