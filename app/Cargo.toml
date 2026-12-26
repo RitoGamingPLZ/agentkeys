@@ -1,0 +1,36 @@
+[package]
+name = "agentkeys"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94.1"
+license = "Apache-2.0"
+publish = false
+description = "Which agent may use which secret: a tray app for one person's API keys."
+
+# A workspace of its own: the CLI and the broker build without a web view.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+agentkeys-broker = { path = "../broker" }
+mcp-warden = { path = ".." }
+mcp-warden-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["net", "sync", "time"] }
+
+[features]
+default = ["custom-protocol"]
+# Serve the built-in screens, not a development server.
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+opt-level = "s"
+panic = "abort"

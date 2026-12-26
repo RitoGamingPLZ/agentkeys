@@ -1,0 +1,283 @@
+//! What a person set up: secrets, roles, and what each role may do.
+
+use mcp_warden_core::config::{Config, Preset, anchored_regex};
+use mcp_warden_core::error::{Result, WardenError};
+use mcp_warden_core::keychain::KeychainStore;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, HashSet};
+
+const READ: [&str; 2] = ["GET", "HEAD"];
+const WRITE: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+
+/// How long "allow for 15 minutes" lasts.
+pub const WINDOW_SECONDS: u64 = 15 * 60;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Book {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret: Vec<SecretEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role: Vec<Role>,
+}
+
+/// A secret and the one place it may be sent. The value itself is only in
+/// the OS credential store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretEntry {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// The project it belongs to. `None`: global, any project's roles may
+    /// be granted it (none gets it by itself).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The API it is for, such as `https://api.github.com`.
+    pub base_url: String,
+    /// Paths it may be used on, as whole-path patterns. Empty: every path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// Ask every time, even for a role that is set to `allow`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_ask: bool,
+    pub send: SendAs,
+}
+
+/// How the API expects the secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum SendAs {
+    /// `Authorization: Bearer <secret>`
+    Bearer,
+    /// `<name>: <prefix><secret>`
+    Header {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+    },
+    /// HTTP Basic, the secret as the password.
+    Basic { username: String },
+    /// `?<name>=<secret>`
+    Query { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    pub project: String,
+    pub name: String,
+    /// SHA-256 of the role's token, hex. The token is shown once and not kept.
+    pub token_sha256: String,
+    /// By secret name. No entry: no access.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grants: BTreeMap<String, Grant>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    /// GET and HEAD.
+    #[serde(default)]
+    pub read: Level,
+    /// POST, PUT, PATCH and DELETE.
+    #[serde(default)]
+    pub write: Level,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    #[default]
+    Off,
+    Ask,
+    Allow,
+}
+
+impl SecretEntry {
+    /// The entry in the OS credential store that holds the value.
+    pub fn keychain_name(&self) -> String {
+        keychain_name(&self.name)
+    }
+
+    fn preset(&self, name: String, methods: &[&str], level: Level) -> Result<Preset> {
+        let secret = self.keychain_name();
+        let auth = match &self.send {
+            SendAs::Bearer => json!({ "type": "bearer", "secret": secret }),
+            SendAs::Header { name, prefix } => {
+                json!({ "type": "header", "name": name, "prefix": prefix, "secret": secret })
+            }
+            SendAs::Basic { username } => {
+                json!({ "type": "basic", "username": username, "secret": secret })
+            }
+            SendAs::Query { name } => json!({ "type": "query", "name": name, "secret": secret }),
+        };
+        let auto = level == Level::Allow && !self.always_ask;
+        // From JSON, so that a field added upstream takes its own default.
+        serde_json::from_value(json!({
+            "name": name,
+            "type": "http",
+            "description": self.description,
+            "base_url": self.base_url,
+            "auth": auth,
+            "allowed_paths": self.paths,
+            "allowed_methods": methods,
+            "approval": if auto { "auto" } else { "prompt" },
+            "approval_window_seconds": (!self.always_ask).then_some(WINDOW_SECONDS),
+        }))
+        .map_err(|e| WardenError::Config(e.to_string()))
+    }
+}
+
+pub fn keychain_name(secret: &str) -> String {
+    format!("secret/{secret}")
+}
+
+impl Role {
+    pub fn id(&self) -> String {
+        role_id(&self.project, &self.name)
+    }
+}
+
+pub fn role_id(project: &str, name: &str) -> String {
+    format!("{project}/{name}")
+}
+
+impl Book {
+    pub fn role(&self, id: &str) -> Option<&Role> {
+        self.role.iter().find(|r| r.id() == id)
+    }
+
+    pub fn secret(&self, name: &str) -> Option<&SecretEntry> {
+        self.secret.iter().find(|s| s.name == name)
+    }
+
+    /// What `role` may do, as the presets mcp-warden enforces. A grant of a
+    /// secret that is gone, or that belongs to another project, gives
+    /// nothing, whatever the file says.
+    pub fn presets(&self, role: &Role) -> Result<Vec<Preset>> {
+        let mut out = Vec::new();
+        for (name, grant) in &role.grants {
+            let Some(secret) = self.secret(name).filter(|s| reaches(s, &role.project)) else {
+                continue;
+            };
+            if grant.read == grant.write {
+                if grant.read != Level::Off {
+                    let methods: Vec<&str> = READ.into_iter().chain(WRITE).collect();
+                    out.push(secret.preset(name.clone(), &methods, grant.read)?);
+                }
+                continue;
+            }
+            if grant.read != Level::Off {
+                out.push(secret.preset(format!("{name}.read"), &READ, grant.read)?);
+            }
+            if grant.write != Level::Off {
+                out.push(secret.preset(format!("{name}.write"), &WRITE, grant.write)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Everything the app may save must hold here; `kc` must already have
+    /// every secret's value.
+    pub fn validate(&self, kc: &dyn KeychainStore) -> Result<()> {
+        let mut seen = HashSet::new();
+        for s in &self.secret {
+            check_name("secret name", &s.name)?;
+            if let Some(p) = &s.project {
+                check_name("project", p)?;
+            }
+            if !seen.insert(&s.name) {
+                return bad(format!("there is already a secret named '{}'", s.name));
+            }
+            if let Ok(url) = url::Url::parse(&s.base_url)
+                && (!url.username().is_empty()
+                    || url.password().is_some()
+                    || url.query().is_some()
+                    || url.fragment().is_some())
+            {
+                return bad("the API address must not contain a login, '?' or '#'".into());
+            }
+            for path in &s.paths {
+                if anchored_regex(path).is_err() {
+                    return bad(format!("'{path}' is not a valid path pattern"));
+                }
+            }
+            if let SendAs::Header { name, .. } = &s.send
+                && (name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+            {
+                return bad("the header name may use letters, digits, - and _".into());
+            }
+        }
+        // mcp-warden's own checks: https only, a known method, no reserved
+        // entry, and a value in the credential store.
+        let all = READ.into_iter().chain(WRITE).collect::<Vec<_>>();
+        Config {
+            preset: self
+                .secret
+                .iter()
+                .map(|s| s.preset(s.name.clone(), &all, Level::Ask))
+                .collect::<Result<_>>()?,
+            ..Config::default()
+        }
+        .validate(kc)?;
+
+        let (mut ids, mut tokens) = (HashSet::new(), HashSet::new());
+        for r in &self.role {
+            check_name("project", &r.project)?;
+            check_name("role name", &r.name)?;
+            if !ids.insert(r.id()) {
+                return bad(format!(
+                    "{} already has a role named '{}'",
+                    r.project, r.name
+                ));
+            }
+            if r.token_sha256.len() != 64 || !tokens.insert(&r.token_sha256) {
+                return bad(format!("role '{}' has no valid token of its own", r.id()));
+            }
+            for name in r.grants.keys() {
+                match self.secret(name) {
+                    None => return bad(format!("role '{}': no secret named '{name}'", r.id())),
+                    Some(s) if !reaches(s, &r.project) => {
+                        return bad(format!(
+                            "'{name}' belongs to another project, so '{}' cannot use it",
+                            r.id()
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether roles of `project` may be granted `s`.
+fn reaches(s: &SecretEntry, project: &str) -> bool {
+    s.project.as_deref().is_none_or(|p| p == project)
+}
+
+/// Lowercase letters, digits, - and _: names go into preset names, prompts,
+/// shell commands and credential-store entries. No '.', which separates
+/// `.read` and `.write`, and no '/', which separates project and role.
+pub fn check_name(what: &str, name: &str) -> Result<()> {
+    let ok = (1..=40).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if ok {
+        return Ok(());
+    }
+    bad(format!(
+        "{what}: use 1 to 40 lowercase letters, digits, - or _, starting with a letter or digit"
+    ))
+}
+
+fn bad<T>(message: String) -> Result<T> {
+    Err(WardenError::Validation(message))
+}

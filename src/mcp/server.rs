@@ -145,6 +145,34 @@ impl WardenServer {
         self
     }
 
+    /// Keep the client's name in `label` too, for an approval transport that
+    /// shows who asks. For programs that embed this server.
+    pub fn with_client_label(mut self, label: Arc<std::sync::OnceLock<String>>) -> Self {
+        self.client = label;
+        self
+    }
+
+    /// The client as it named itself; empty before `initialize`.
+    pub fn client_name(&self) -> &str {
+        self.client.get().map_or("", String::as_str)
+    }
+
+    /// Serve only the tools named in `keep`, plus those in `extra`. For
+    /// programs that embed this server and offer less than the CLI does.
+    pub fn with_only_tools(
+        mut self,
+        keep: &[&str],
+        extra: rmcp::handler::server::router::tool::ToolRouter<Self>,
+    ) -> Self {
+        for tool in self.tool_router.list_all() {
+            if !keep.contains(&tool.name.as_ref()) {
+                self.tool_router.remove_route(&tool.name);
+            }
+        }
+        self.tool_router += extra;
+        self
+    }
+
     /// List available mcp-warden presets — named, scoped actions you may
     /// invoke. Returns name, description, type
     /// (http|ssh|postgres|mysql|redis), and approval policy

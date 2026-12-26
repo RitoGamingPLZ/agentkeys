@@ -1,0 +1,17 @@
+//! agentkeys: which agent may use which secret.
+//!
+//! mcp-warden checks one call against one preset. This crate adds what a
+//! person manages in the app: secrets (global or of one project), roles
+//! that may use them, one token per role, and one local server every agent
+//! connects to. A role's grants are turned into mcp-warden presets, so
+//! every check, prompt and audit record of a call is still mcp-warden's.
+
+pub mod approvals;
+pub mod book;
+pub mod broker;
+pub mod keychain;
+pub mod server;
+
+pub use approvals::{Answer, Approvals, Pending, PendingKind};
+pub use book::{Book, Grant, Level, Role, SecretEntry, SendAs};
+pub use broker::Broker;

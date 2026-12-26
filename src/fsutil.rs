@@ -11,7 +11,7 @@ use std::path::Path;
 /// in the directory is never followed or overwritten, and the contents are
 /// never readable by others before `perms` (if given) is applied. `rename`
 /// replaces `path` itself, even when `path` is a symlink.
-pub(crate) fn replace_atomic(
+pub fn replace_atomic(
     path: &Path,
     bytes: &[u8],
     perms: Option<std::fs::Permissions>,

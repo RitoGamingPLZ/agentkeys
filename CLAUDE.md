@@ -20,6 +20,37 @@ nothing useful.
 It is **not** "Claude Warden" or "Anthropic Warden". It works with any MCP
 client. README and marketing position this as agent-agnostic.
 
+## This fork: agentkeys
+
+This repository is a fork that adds **agentkeys**, a tray app in which one
+person manages which agent may use which secret. Read `app/README.md` for
+what it does. The layers:
+
+- `core/`, `src/`: mcp-warden, kept as close to upstream as possible so its
+  security fixes merge. Change these only when the broker cannot do without
+  it, in small additions. Remote `upstream` is `ermoluk/mcp-warden`.
+- `broker/`: `book.rs` secrets, roles and grants (turned into presets, so
+  mcp-warden still makes every decision); `broker.rs` their one owner;
+  `approvals.rs` open questions; `server.rs` the one local HTTP MCP server;
+  `keychain.rs` the OS store under the service name `agentkeys`.
+- `app/`: the Tauri app, a workspace of its own. Its screens are plain
+  HTML, CSS and JavaScript in `app/ui/`, with no build step.
+
+Rules of the fork, on top of the invariants below:
+
+- Roles belong to `broker/` and `app/` only. They serve one person on one
+  computer: no accounts, no sync, no team features.
+- No command of the app returns a secret value, and no tool offered to an
+  agent does (`get_secret_for_env` stays off).
+- Questions are answered only in the app's process, never over the network.
+- The server listens on loopback only, needs a role token, checks `Host` and
+  refuses any `Origin`.
+- Text from an agent goes into the screens as text, never as HTML, and an
+  address an agent suggests is never filled in for the person.
+- A settings file changed outside the app serves nobody until accepted.
+- `cargo test --workspace` covers `core/`, `src/` and `broker/`. The app is
+  checked with `cargo clippy --manifest-path app/Cargo.toml`.
+
 ## Tech stack
 
 | Concern                    | Crate                          |
@@ -118,7 +149,8 @@ abstraction is the product.
 - Do **not** implement your own crypto. Use the OS keychain.
 - Do **not** add cloud sync, even as opt-in, in the OSS binary. Hosted
   services are a separate (closed-source) product.
-- Do **not** add RBAC, multi-user, or team features in OSS.
+- Do **not** add multi-user or team features. Roles for one person's agents
+  are the fork's purpose and live in `broker/`, not here.
 - Do **not** auto-update.
 - Do **not** depend on Docker, Postgres, Redis, or any external service.
 - Do **not** make the binary larger than ~20 MB.

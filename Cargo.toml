@@ -1,5 +1,6 @@
 [workspace]
-members = [".", "core"]
+members = [".", "core", "broker"]
+exclude = ["app"]
 resolver = "2"
 
 [package]

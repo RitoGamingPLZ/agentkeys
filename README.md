@@ -1,3 +1,9 @@
+# agentkeys
+
+A small tray app that decides which AI agent may use which of your API keys. It is a fork of [mcp-warden](https://github.com/ermoluk/mcp-warden) (Apache-2.0); read **[app/README.md](app/README.md)** for the app. The rest of this page is mcp-warden's own README, for the command line tool agentkeys is built on.
+
+---
+
 # mcp-warden
 
 > A local-first credential broker for the Model Context Protocol — lets any AI coding agent (Claude Code, Cursor, Cline, Codex, Continue, Zed) take real actions without ever seeing your secrets.

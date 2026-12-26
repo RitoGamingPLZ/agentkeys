@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The app's own two windows. They load nothing from the network.",
+  "windows": ["main", "ask"],
+  "permissions": ["core:event:default"]
+}

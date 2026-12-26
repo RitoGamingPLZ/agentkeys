@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>agentkeys</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav>
+  <h1>agentkeys</h1>
+  <button data-tab="secrets">Secrets</button>
+  <button data-tab="roles">Roles</button>
+  <button data-tab="activity">Activity</button>
+  <button data-tab="settings">Settings</button>
+  <span class="grow"></span>
+  <button id="pause"></button>
+</nav>
+<main>
+  <div id="notices" aria-live="polite"></div>
+  <div id="view"></div>
+</main>
+<dialog id="dialog"></dialog>
+<script src="common.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
