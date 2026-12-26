@@ -30,6 +30,7 @@ name = "agentkeys-ask"
 path = "src/ask/main.rs"
 
 [build-dependencies]
+embed-resource = "3"
 slint-build = "1.19"
 
 [dependencies]

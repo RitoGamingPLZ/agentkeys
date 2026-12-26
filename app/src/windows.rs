@@ -2,7 +2,7 @@
 //! and ended when they are not needed. One thread owns them.
 
 use crate::child::{self, Proc};
-use crate::{Core, commands, guard};
+use crate::{Core, commands};
 use agentkeys_broker::Broker;
 use agentkeys_channel::{
     Event, LineError, Lines, MAX_FROM_CORE, MAX_TO_CORE, Program, Reply, Window, parse_request,
@@ -298,9 +298,7 @@ pub async fn follow_questions(core: Arc<Core>, broker: Arc<Broker>) {
         if wanted.iter().any(|w| !shown.contains(w)) {
             // If it cannot be shown, the next new question tries again; the
             // main window lists the question either way.
-            if guard::blocked().is_none() {
-                core.ui.open(Window::Ask, false);
-            }
+            core.ui.open(Window::Ask, false);
             shown = wanted;
         } else if wanted.is_empty() && !shown.is_empty() {
             core.ui.close(Window::Ask);

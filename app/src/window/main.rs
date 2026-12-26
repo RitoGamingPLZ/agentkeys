@@ -169,6 +169,8 @@ fn run(core: Arc<Client>) -> Result<(), slint::PlatformError> {
             .renderer_name("software".into()),
     )
     .select()?;
+    // The name the desktop file has (`StartupWMClass`).
+    slint::set_xdg_app_id("agentkeys")?;
     let ui = Main::new()?;
     ui.global::<Look>().set_mono(shared::mono_family().into());
     // macOS keeps its own font.
