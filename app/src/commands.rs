@@ -34,6 +34,7 @@ struct RoleView {
     name: String,
     grants: BTreeMap<String, Grant>,
     terminal: bool,
+    also: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -53,6 +54,7 @@ struct Overview {
     secrets: Vec<SecretView>,
     roles: Vec<RoleView>,
     pending: Vec<Pending>,
+    sessions: Vec<Value>,
     /// Another program had the server's port, and the person has not
     /// dismissed that.
     port_warning: bool,
@@ -105,6 +107,7 @@ pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
                 agentkeys_channel::Answer::Once => Answer::Once,
                 agentkeys_channel::Answer::Window => Answer::Window,
                 agentkeys_channel::Answer::Deny => Answer::Deny,
+                agentkeys_channel::Answer::Always => return not_connected(),
             };
             out(broker()?.answer(id, answer).map_err(say)?)
         }
@@ -159,7 +162,12 @@ pub fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
             out(broker()?.set_role_terminal(&id, on).map_err(say)?)
         }
         Command::DismissPortWarning {} => out(broker()?.dismiss_port_warning().map_err(say)?),
+        Command::SetSessionRoles { .. } | Command::SetRoleAlso { .. } => not_connected(),
     }
+}
+
+fn not_connected() -> Done<Value> {
+    Err("not connected yet".into())
 }
 
 fn out(value: impl Serialize) -> Done<Value> {
@@ -225,9 +233,11 @@ fn overview(core: &Arc<Core>) -> Overview {
                 name: r.name,
                 grants: r.grants,
                 terminal: r.terminal,
+                also: Vec::new(),
             })
             .collect(),
         pending,
+        sessions: Vec::new(),
         port_warning: broker.as_ref().is_some_and(|b| b.port_warning()),
     }
 }

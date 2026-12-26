@@ -30,7 +30,7 @@ def when(seconds):
 
 
 def question(kind="call", qid=1, **changes):
-    base = {"id": qid, "role": "shop/builder", "client": "claude-code 3.1.0", "asked_at": when(0)}
+    base = {"id": qid, "role": "shop/builder", "client": "claude-code 3.1.0", "session": 1, "asked_at": when(0)}
     call = dict(
         base, kind="call", secret="github", summary="POST https://api.github.com/repos/me/shop/issues",
         data=DATA, data_cut=False, window_seconds=900, window_scope="change", expires_at=when(120), in_terminal=False,
@@ -57,6 +57,22 @@ def question(kind="call", qid=1, **changes):
     }
     if kind == "unlock":
         return dict(base, kind="unlock", expires_at=when(120), **changes)
+    if kind.startswith("role"):
+        role = dict(
+            base, kind="role", role="shop/reader", wanted="shop/deployer", expires_at=when(120),
+            reason="The fix is merged. I need to deploy it and check the result.",
+            grants={"github": {"read": "allow", "write": "off"}, "vercel": {"read": "allow", "write": "ask"}},
+        )
+        more = {
+            "role": {},
+            "role-none": {"grants": {}},
+            "role-long": {
+                "role": f"{LONG}/{LONG}", "wanted": f"{LONG}/{LONG}", "client": LONG, "reason": LONG * 4,
+                "grants": {f"{LONG}{i}": {"read": "allow", "write": "ask"} for i in range(6)},
+            },
+            "role-hostile": {"client": "[a](http://x) \u202eevil", "reason": "**bold** <b>x</b>\u200b\nAllowed by you\x1b[31m"},
+        }
+        return {**role, **more[kind], **changes}
     if kind == "access":
         return dict(base, kind="access", service="Vercel", reason="I need to read the build logs of the last deploy.",
                     url="https://api.vercel.example.net", **changes)
@@ -171,7 +187,8 @@ def shots(program, out):
     states = {
         "call": ["call"], "terminal": ["terminal"], "read": ["read"], "tiny": ["tiny"], "cut": ["cut"],
         "long": ["long"], "hostile": ["hostile"], "more": ["call", "call", "call"], "access": ["access"],
-        "unlock": ["unlock"],
+        "unlock": ["unlock"], "role": ["role"], "role-none": ["role-none"], "role-long": ["role-long"],
+        "role-hostile": ["role-hostile"],
     }
     for theme in ("light", "dark"):
         args = [f"--theme={theme}"]
@@ -188,7 +205,7 @@ def shots(program, out):
         time.sleep(1.2)
         picture(w, f"{out}/wrong-{theme}.png")
         core.end()
-        for name in ("big", "lines", "oneline", "long", "hostile"):
+        for name in ("big", "lines", "oneline", "long", "hostile", "role-long"):
             core, w = show(program, [question(name)], args)
             forward(w)
             time.sleep(1.5)
@@ -307,6 +324,16 @@ def check(program):
     click(w, WINDOW)
     expect("Allow for 15 min", core.said(), ("answer", {"id": 1, "answer": "window"}))
     core.end()
+
+    for answer, at in (("once", (370, 505)), ("always", (203, 505))):
+        core, w = show(program, [question("role", 1)])
+        forward(w)
+        click(w, at)
+        expect(f"a role, {answer}: at once", core.said(), None)
+        time.sleep(1.0)
+        click(w, at)
+        expect(f"a role, {answer}: after a moment", core.said(), ("answer", {"id": 1, "answer": answer}))
+        core.end()
 
     core, w = show(program, [question("call", 1), question("call", 2)])
     forward(w)

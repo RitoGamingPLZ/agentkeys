@@ -146,12 +146,15 @@ export component Button inherits Rectangle {
     // Behind an open panel: takes no focus and no click, looks the same.
     in property <bool> blocked;
     in property <bool> small;
+    // A long name in it is cut, so that the row stays in its place.
+    in property <bool> elides;
     callback clicked;
     out property <bool> has-focus <=> scope.has-focus;
     public function grab() { scope.focus(); }
 
     horizontal-stretch: 0;
     vertical-stretch: 0;
+    min-width: elides ? 80px : row.min-width;
     height: small ? 26px : 32px;
     border-radius: 4px;
     border-width: subtle ? 0px : 1px;
@@ -164,7 +167,7 @@ export component Button inherits Rectangle {
     accessible-label: label;
     accessible-enabled: enabled;
     accessible-action-default => { if enabled && !blocked { clicked(); } }
-    HorizontalLayout {
+    row := HorizontalLayout {
         padding-left: root.small ? 8px : root.subtle ? 9px : 12px;
         padding-right: self.padding-left;
         spacing: 6px;
@@ -176,6 +179,7 @@ export component Button inherits Rectangle {
         }
         if root.text != "": Text {
             text: root.text;
+            overflow: root.elides ? elide : clip;
             vertical-alignment: center;
             color: root.primary ? Look.on-accent : root.destroy ? #ffffff : root.danger ? Look.bad : Look.ink;
             font-weight: root.subtle || root.small ? 400 : 600;

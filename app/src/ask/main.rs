@@ -107,6 +107,8 @@ impl App {
             }
             Change::New => {
                 self.busy = false;
+                // Nothing of the last question counts as seen.
+                self.gate = Gate::new(Instant::now());
                 self.put(ui);
                 ui.invoke_fresh();
                 self.arm(ui);
@@ -154,6 +156,20 @@ impl App {
                 );
                 ui.set_kind("call".into());
             }
+            PendingKind::Role {
+                wanted,
+                reason,
+                grants,
+                ..
+            } => {
+                let wanted = text::line(wanted);
+                ui.set_heading(format!("{} asks for the role {wanted}", text::asker(q)).into());
+                ui.set_wanted(wanted.into());
+                ui.set_role(text::line(&q.role).into());
+                ui.set_summary(text::gives(grants).into());
+                ui.set_payload(text::block(reason).into());
+                ui.set_kind("role".into());
+            }
             PendingKind::Access {
                 service,
                 reason,
@@ -179,6 +195,7 @@ impl App {
         ui.set_asker(text::asker(q).into());
         match q.kind {
             PendingKind::Call { in_terminal, .. } => ui.set_in_terminal(in_terminal),
+            PendingKind::Role { .. } => {}
             PendingKind::Access { .. } => {}
             PendingKind::Unlock { .. } => {}
         }
@@ -187,9 +204,11 @@ impl App {
 
     fn tick(&self, ui: &Ask) {
         let expires = match self.queue.shown.as_ref().map(|q| &q.kind) {
-            Some(PendingKind::Call { expires_at, .. } | PendingKind::Unlock { expires_at }) => {
-                Some(*expires_at)
-            }
+            Some(
+                PendingKind::Call { expires_at, .. }
+                | PendingKind::Role { expires_at, .. }
+                | PendingKind::Unlock { expires_at },
+            ) => Some(*expires_at),
             _ => None,
         };
         ui.set_countdown(
@@ -493,6 +512,7 @@ fn run(core: Arc<Client>) -> Result<(), slint::PlatformError> {
         let answer = match answer.as_str() {
             "once" => Answer::Once,
             "window" => Answer::Window,
+            "always" => Answer::Always,
             _ => Answer::Deny,
         };
         with(|app, ui| app.answer(&ui, answer));

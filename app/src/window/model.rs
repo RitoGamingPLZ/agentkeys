@@ -2,6 +2,7 @@
 //! what a form sends.
 
 use crate::shared::text::{block, line};
+pub use agentkeys_channel::{Grant, Level};
 use agentkeys_channel::{Hidden, Pending, PendingKind};
 use chrono::{DateTime, Local, TimeZone, Utc};
 use serde::Deserialize;
@@ -27,6 +28,22 @@ pub struct Overview {
     pub roles: Vec<Role>,
     pub pending: Vec<Pending>,
     pub port_warning: bool,
+    /// The agent sessions that are connected. None while locked.
+    #[serde(default)]
+    pub sessions: Vec<Session>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Session {
+    pub id: u64,
+    /// Its default role, `project/role`.
+    pub role: String,
+    /// The agent program, as it named itself. May be empty.
+    pub client: String,
+    /// The roles the person added to this session.
+    pub extra: Vec<String>,
+    pub opened_at: DateTime<Utc>,
+    pub used_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -75,47 +92,76 @@ pub struct Role {
     pub name: String,
     pub grants: BTreeMap<String, Grant>,
     pub terminal: bool,
-}
-
-/// "off", "ask" or "allow" for each.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-pub struct Grant {
+    /// Names of roles of the same project that every session also gets.
     #[serde(default)]
-    pub read: Level,
-    #[serde(default)]
-    pub write: Level,
+    pub also: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    #[default]
-    Off,
-    Ask,
-    Allow,
+/// As the three choices "No", "Ask me" and "Yes".
+pub fn level_of(index: i32) -> Level {
+    match index {
+        1 => Level::Ask,
+        2 => Level::Allow,
+        _ => Level::Off,
+    }
 }
 
-impl Level {
-    /// As the three choices "No", "Ask me" and "Yes".
-    pub fn index(self) -> i32 {
-        self as i32
+/// How long ago, roughly.
+pub fn ago(time: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let seconds = (now - time).num_seconds().max(0);
+    match seconds {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", seconds / 60),
+        3600..86400 => format!("{} h ago", seconds / 3600),
+        86400..172800 => "1 day ago".into(),
+        _ => format!("{} days ago", seconds / 86400),
     }
+}
 
-    pub fn from_index(i: i32) -> Level {
-        match i {
-            1 => Level::Ask,
-            2 => Level::Allow,
-            _ => Level::Off,
-        }
+/// The agent program of a session.
+pub fn client_of(session: &Session) -> String {
+    match session.client.as_str() {
+        "" => "An agent".into(),
+        client => line(client),
     }
+}
 
-    fn word(self) -> &'static str {
-        match self {
-            Level::Off => "off",
-            Level::Ask => "ask",
-            Level::Allow => "allow",
-        }
-    }
+/// The sessions of a role, the oldest first.
+pub fn sessions_of<'a>(o: &'a Overview, role: &str) -> Vec<&'a Session> {
+    let mut found: Vec<&Session> = o.sessions.iter().filter(|s| s.role == role).collect();
+    found.sort_by_key(|s| (s.opened_at, s.id));
+    found
+}
+
+/// Who is connected as a role, in one line.
+pub fn connected_line(sessions: &[&Session], now: DateTime<Utc>) -> String {
+    let session = match sessions {
+        [] => return "No agent connected".into(),
+        [one] => one,
+        many => return format!("{} agents connected", many.len()),
+    };
+    let extra: Vec<String> = session
+        .extra
+        .iter()
+        .map(|id| line(id.split_once('/').map_or(id.as_str(), |(_, name)| name)))
+        .collect();
+    let extra = match extra.is_empty() {
+        true => String::new(),
+        false => format!(", + {}", extra.join(", ")),
+    };
+    let used = ago(session.used_at, now);
+    format!("{}, used {used}{extra}", client_of(session))
+}
+
+/// The other roles of a role's project, by name.
+pub fn siblings<'a>(o: &'a Overview, role: &Role) -> Vec<&'a Role> {
+    let mut found: Vec<&Role> = o
+        .roles
+        .iter()
+        .filter(|r| r.project == role.project && r.id != role.id)
+        .collect();
+    found.sort_by_key(|r| (r.name.to_lowercase(), r.name.clone()));
+    found
 }
 
 /// One recorded call.
@@ -403,12 +449,7 @@ pub fn grants_value(grants: &BTreeMap<String, Grant>) -> Value {
     let given: Map<String, Value> = grants
         .iter()
         .filter(|(_, g)| g.read != Level::Off || g.write != Level::Off)
-        .map(|(name, g)| {
-            (
-                name.clone(),
-                json!({"read": g.read.word(), "write": g.write.word()}),
-            )
-        })
+        .map(|(name, g)| (name.clone(), json!(g)))
         .collect();
     Value::Object(given)
 }
