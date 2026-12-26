@@ -103,8 +103,10 @@ dependencies = [
  "mcp-warden-core",
  "predicates",
  "serde_json",
+ "serde_yaml",
  "tempfile",
  "tokio",
+ "toml",
  "zeroize",
 ]
 

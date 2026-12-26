@@ -17,7 +17,7 @@
 - [README](https://github.com/RitoGamingPLZ/agentkeys/blob/main/README.md): Overview, architecture, downloads, checksum verification
 - [Desktop app guide](https://github.com/RitoGamingPLZ/agentkeys/blob/main/app/README.md): Setup, password vault, terminal elicitation, security limits
 - [Headless CLI guide](https://github.com/RitoGamingPLZ/agentkeys/blob/main/docs/cli.md): `agentkeys-cli` for SSH, WSL, Linux servers, and scripting
-- [Connect any agent](https://github.com/RitoGamingPLZ/agentkeys/blob/main/docs/agent-setup.md): Claude Code, Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, Kimi
+- [Connect any agent](https://github.com/RitoGamingPLZ/agentkeys/blob/main/docs/agent-setup.md): Claude Code, Codex, T3 Code, Cursor, OpenCode, Antigravity, Windsurf, Cline, Kimi, VS Code (Copilot), Zed, Continue, Roo Code, Gemini CLI
 - [Full agent reference](https://github.com/RitoGamingPLZ/agentkeys/blob/main/llms-full.txt): Complete factual reference for LLMs and autonomous coding agents
 
 ## Agent skills and plugins

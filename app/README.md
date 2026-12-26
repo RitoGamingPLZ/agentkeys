@@ -102,7 +102,7 @@ gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
    each secret, choose *No*, *Ask me* or *Yes*, separately for reading and for
    changing things.
 4. **Connect the agent**: the app shows the command or setting for Claude Code,
-   Codex, OpenCode, Antigravity, Kimi and others. It contains the role's token,
+   Codex, VS Code, Zed, Gemini CLI and others. It contains the role's token,
    which is shown once.
 5. When a role says *Ask me*, you get a question: allow once, allow for 15
    minutes, or deny. It shows what the agent sends. No answer in two minutes

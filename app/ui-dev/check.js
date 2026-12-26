@@ -470,6 +470,26 @@ single("accepting an outside change lists the roles to connect again", "s=filled
   assert.equal(await page.$("ul.reconnect"), null);
 });
 
+/* K */
+single("every agent's connect text has the address, and the token only where it belongs", "s=filled", {}, async (page) => {
+  await click(page, "Roles", "nav");
+  await row("builder")(page);
+  await click(page, "Connect an agent");
+  await click(page, "Make a new token");
+  const names = await page.$$eval("#panel select option", (o) => o.map((x) => x.textContent));
+  for (const name of ["VS Code (Copilot)", "Zed", "Continue", "Roo Code", "Gemini CLI"]) assert.ok(names.includes(name), name);
+  for (const [i, name] of names.entries()) {
+    await page.select("#panel select", String(i));
+    const [code, line] = await page.$$eval("#panel pre", (all) => all.map((p) => p.textContent));
+    assert.match(code, /http:\/\/127\.0\.0\.1:\d+\/mcp/, name);
+    const fromEnv = ["Continue", "Gemini CLI"].includes(name);
+    assert.equal(/ak_[0-9a-f]{48}/.test(code), !fromEnv, name);
+    assert.equal(/^AGENTKEYS_TOKEN=ak_[0-9a-f]{48}$/.test(line), fromEnv, name);
+    assert.match(code, fromEnv ? /Bearer \$\{.*AGENTKEYS_TOKEN/ : /Bearer ak_/, name);
+    if (code.startsWith("{")) JSON.parse(code);
+  }
+});
+
 /* I */
 single("port warning: make new tokens goes to Roles, Dismiss removes it", "s=filled&port=1", {}, async (page) => {
   assert.match(await text(page, "#notices"), /Another program used agentkeys' address\. If you did not expect this, make new tokens for your roles\./);

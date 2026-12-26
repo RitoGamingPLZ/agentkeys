@@ -9,6 +9,8 @@ description: Use whenever a task needs an API key, token, or external HTTP API c
 
 **You never see the secret value.** `agentkeys` validates your request against allow-lists, asks the user if required, injects the credential server-side, scrubs echoed secrets from the response, and returns only the result.
 
+To connect another agent, the user runs `agentkeys-cli connect <project>/<name> --client <name>`. Names: `claude-code`, `codex`, `t3-code`, `cursor`, `opencode`, `antigravity`, `windsurf`, `cline`, `kimi`, `vscode`, `zed`, `continue`, `roo-code`, `gemini-cli`, `json`.
+
 ## Core workflow
 
 1. **Always call `list_presets` first.** Do not guess preset names. Do not ask the user to paste an API key or put it in `.env`.

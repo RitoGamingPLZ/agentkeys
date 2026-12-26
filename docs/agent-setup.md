@@ -91,9 +91,9 @@ Add to `.agents/mcp_config.json` in your project folder:
 }
 ```
 
-## Windsurf
+## Windsurf (Devin Desktop)
 
-Add to `~/.codeium/windsurf/mcp_config.json`:
+Add to `~/.config/devin/mcp_config.json` (Windows: `%APPDATA%\devin\mcp_config.json`; older Windsurf builds: `~/.codeium/windsurf/mcp_config.json`). The file is yours, not the project's, so every project then uses this role:
 
 ```json
 {
@@ -126,10 +126,121 @@ Add to Cline's MCP settings JSON:
 }
 ```
 
-## Kimi
+## Kimi Code
 
-```sh
-kimi mcp add --transport http --header "Authorization:Bearer <ROLE_TOKEN>" agentkeys http://127.0.0.1:47321/mcp
+Add to `.kimi-code/mcp.json` in your project folder:
+
+```json
+{
+  "mcpServers": {
+    "agentkeys": {
+      "url": "http://127.0.0.1:47321/mcp",
+      "headers": {
+        "Authorization": "Bearer <ROLE_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+## VS Code (GitHub Copilot)
+
+Add to `~/.copilot/mcp-config.json`. The token stays out of your repository, and every project then uses this role:
+
+```json
+{
+  "mcpServers": {
+    "agentkeys": {
+      "type": "http",
+      "url": "http://127.0.0.1:47321/mcp",
+      "headers": {
+        "Authorization": "Bearer <ROLE_TOKEN>"
+      },
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+## Zed
+
+Run `zed: open settings file` and add to your user settings. The token stays out of your repository, and every project then uses this role:
+
+```json
+{
+  "context_servers": {
+    "agentkeys": {
+      "url": "http://127.0.0.1:47321/mcp",
+      "headers": {
+        "Authorization": "Bearer <ROLE_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+## Continue
+
+Continue is no longer maintained. Add `.continue/mcpServers/agentkeys.yaml` in your project folder:
+
+```yaml
+name: agentkeys
+version: 0.0.1
+schema: v1
+mcpServers:
+  - name: agentkeys
+    type: streamable-http
+    url: http://127.0.0.1:47321/mcp
+    requestOptions:
+      headers:
+        Authorization: "Bearer ${{ secrets.AGENTKEYS_TOKEN }}"
+```
+
+Put the token in `.continue/.env` and keep that file out of git:
+
+```
+AGENTKEYS_TOKEN=<ROLE_TOKEN>
+```
+
+## Roo Code
+
+The Roo Code extension was shut down in May 2026. For installs you still use, add to `.roo/mcp.json` in your project folder:
+
+```json
+{
+  "mcpServers": {
+    "agentkeys": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:47321/mcp",
+      "headers": {
+        "Authorization": "Bearer <ROLE_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+## Gemini CLI
+
+Add to `.gemini/settings.json` in your project folder:
+
+```json
+{
+  "mcpServers": {
+    "agentkeys": {
+      "httpUrl": "http://127.0.0.1:47321/mcp",
+      "headers": {
+        "Authorization": "Bearer ${AGENTKEYS_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+Put the token in `.gemini/.env` and keep that file out of git:
+
+```
+AGENTKEYS_TOKEN=<ROLE_TOKEN>
 ```
 
 ## Generic HTTP MCP client

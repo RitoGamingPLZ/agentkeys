@@ -64,3 +64,56 @@ fn connect_rejects_bad_role_format() {
         .failure()
         .stderr(predicate::str::contains("<project>/<name>"));
 }
+
+#[test]
+fn connect_prints_each_added_client_with_url_and_header_shape() {
+    let url = "http://127.0.0.1:47321/mcp";
+    for (client, header, key) in [
+        (
+            "vscode",
+            "\"Authorization\": \"Bearer <ROLE_TOKEN>\"",
+            "\"mcpServers\"",
+        ),
+        (
+            "zed",
+            "\"Authorization\": \"Bearer <ROLE_TOKEN>\"",
+            "\"context_servers\"",
+        ),
+        (
+            "continue",
+            "Authorization: \"Bearer ${{ secrets.AGENTKEYS_TOKEN }}\"",
+            "streamable-http",
+        ),
+        (
+            "roo-code",
+            "\"Authorization\": \"Bearer <ROLE_TOKEN>\"",
+            "streamable-http",
+        ),
+        (
+            "gemini-cli",
+            "\"Authorization\": \"Bearer ${AGENTKEYS_TOKEN}\"",
+            "\"httpUrl\"",
+        ),
+    ] {
+        cli()
+            .args(["connect", "shop/builder", "--client", client])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(url))
+            .stdout(predicate::str::contains(header))
+            .stdout(predicate::str::contains(key));
+    }
+}
+
+#[test]
+fn connect_puts_the_placeholder_in_the_env_line_only() {
+    for client in ["continue", "gemini-cli"] {
+        cli()
+            .args(["connect", "shop/builder", "--client", client])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("AGENTKEYS_TOKEN=<ROLE_TOKEN>"))
+            .stdout(predicate::str::contains("keep that file out of git"))
+            .stdout(predicate::str::contains("Bearer <ROLE_TOKEN>").not());
+    }
+}

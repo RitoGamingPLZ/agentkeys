@@ -54,7 +54,7 @@ When connected to `agentkeys`:
 ## Connect snippets
 
 Generate exact config for any supported client:
-`agentkeys-cli connect <project>/<name> --client <claude-code|codex|t3-code|cursor|opencode|antigravity|windsurf|cline|kimi|json>`
+`agentkeys-cli connect <project>/<name> --client <claude-code|codex|t3-code|cursor|opencode|antigravity|windsurf|cline|kimi|vscode|zed|continue|roo-code|gemini-cli|json>`
 
 Claude Code plugin:
 `/plugin marketplace add RitoGamingPLZ/agentkeys`

@@ -71,7 +71,7 @@ agentkeys-cli serve
 | `role terminal <project>/<name> <on\|off>` | Toggle MCP elicitation approvals inside the agent's terminal. |
 | `role token <project>/<name> [--client <c>]` | Rotate a role's token immediately and print the new snippet once. |
 | `role remove <project>/<name>` | Delete a role. |
-| `connect <project>/<name> [--client <c>] [--rotate] [--port <p>]` | Print MCP config for `claude-code`, `codex`, `t3-code`, `cursor`, `opencode`, `antigravity`, `windsurf`, `cline`, `kimi`, or `json`. |
+| `connect <project>/<name> [--client <c>] [--rotate] [--port <p>]` | Print MCP config for `claude-code`, `codex`, `t3-code`, `cursor`, `opencode`, `antigravity`, `windsurf`, `cline`, `kimi`, `vscode`, `zed`, `continue`, `roo-code`, `gemini-cli`, or `json`. |
 | `audit [--last <N>] [--json]` | Unlock and inspect recent decisions (`answered_in`: `app` or `terminal`). Never prints payloads or secrets. |
 | `pause` / `resume` | Stop or resume serving every agent. |
 | `serve [--port 47321]` | Run the loopback MCP server headless and answer approval prompts in the terminal (`a`, `w`, `d`). Locks on Ctrl+C. |
