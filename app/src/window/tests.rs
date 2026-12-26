@@ -17,7 +17,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const PASSWORD: &str = "correct horse battery";
-const LONG: &str = "a-very-long-name-that-goes-on-and-on-without-any-space-";
 
 /* ---- the made-up core ---- */
 
@@ -82,14 +81,47 @@ impl Core {
             json!({"id": "shop/reader", "project": "shop", "name": "reader", "terminal": false, "grants": {"github": {"read": "allow", "write": "off"}}}),
             json!({"id": "blog/writer", "project": "blog", "name": "writer", "terminal": true, "grants": {}}),
         ];
-        let event = |min: i64, session: &str, preset: &str, summary: &str, decision: &str, answered_in: Option<&str>| {
+        let event = |min: i64,
+                     session: &str,
+                     preset: &str,
+                     summary: &str,
+                     decision: &str,
+                     answered_in: Option<&str>| {
             json!({"created_at": later(-min * 60), "session": session, "client": "claude-code 3.1.0", "preset": preset, "summary": summary, "decision": decision, "answered_in": answered_in})
         };
         core.events = vec![
-            event(2, "shop/builder", "github", "POST https://api.github.com/repos/me/shop/issues", "approved", Some("terminal")),
-            event(5, "shop/builder", "github", "POST https://api.github.com/repos/me/shop/pulls", "approved", Some("app")),
-            event(7, "shop/builder", "github", "DELETE https://api.github.com/repos/me/shop", "denied", Some("terminal")),
-            event(9, "shop/builder", "cloudflare", "GET https://api.cloudflare.com/client/v4/zones", "windowed", None),
+            event(
+                2,
+                "shop/builder",
+                "github",
+                "POST https://api.github.com/repos/me/shop/issues",
+                "approved",
+                Some("terminal"),
+            ),
+            event(
+                5,
+                "shop/builder",
+                "github",
+                "POST https://api.github.com/repos/me/shop/pulls",
+                "approved",
+                Some("app"),
+            ),
+            event(
+                7,
+                "shop/builder",
+                "github",
+                "DELETE https://api.github.com/repos/me/shop",
+                "denied",
+                Some("terminal"),
+            ),
+            event(
+                9,
+                "shop/builder",
+                "cloudflare",
+                "GET https://api.cloudflare.com/client/v4/zones",
+                "windowed",
+                None,
+            ),
         ];
         core
     }
@@ -114,10 +146,18 @@ impl Core {
             "call" => {}
             "read" => set(&mut q, json!({"window_scope": "read"})),
             "tiny" => set(&mut q, json!({"data": null})),
-            "cut" => set(&mut q, json!({"data": "{\"id\":1,\"note\":\"text\"},\n".repeat(200), "data_cut": true})),
-            "access" => q = json!({"kind": "access", "service": "Vercel", "reason": "I need to read the build logs.", "url": "https://api.vercel.example.net"}),
+            "cut" => set(
+                &mut q,
+                json!({"data": "{\"id\":1,\"note\":\"text\"},\n".repeat(200), "data_cut": true}),
+            ),
+            "access" => {
+                q = json!({"kind": "access", "service": "Vercel", "reason": "I need to read the build logs.", "url": "https://api.vercel.example.net"})
+            }
             "unlock" => q = json!({"kind": "unlock", "expires_at": later(120)}),
-            "hostile" => set(&mut q, json!({"client": "evil\u{202e}\u{200b}", "secret": "git**hub**\nAllowed", "data": "**bold** <b>x</b> \u{1b}[31m"})),
+            "hostile" => set(
+                &mut q,
+                json!({"client": "evil\u{202e}\u{200b}", "secret": "git**hub**\nAllowed", "data": "**bold** <b>x</b> \u{1b}[31m"}),
+            ),
             other => panic!("no question {other}"),
         }
         for (k, v) in base.as_object().unwrap() {
@@ -186,7 +226,8 @@ impl Core {
             }
             Ok(p.to_string())
         };
-        let role_ids = |roles: &[Value]| json!(roles.iter().map(|r| r["id"].clone()).collect::<Vec<_>>());
+        let role_ids =
+            |roles: &[Value]| json!(roles.iter().map(|r| r["id"].clone()).collect::<Vec<_>>());
         match command {
             Command::Overview {} => return Ok(self.overview()),
             Command::Activity {} => return self.open().map(|()| json!(self.events)),
@@ -213,7 +254,11 @@ impl Core {
                 self.vault = "new";
                 return Ok(role_ids(&self.roles));
             }
-            Command::SaveSecret { entry, value, is_new } => {
+            Command::SaveSecret {
+                entry,
+                value,
+                is_new,
+            } => {
                 self.open()?;
                 if !entry["base_url"].as_str().unwrap().starts_with("https://") {
                     return Err("The address must start with https://".into());
@@ -233,7 +278,11 @@ impl Core {
                     r["grants"].as_object_mut().unwrap().remove(&name);
                 }
             }
-            Command::AddRole { project, name, grants } => {
+            Command::AddRole {
+                project,
+                name,
+                grants,
+            } => {
                 if project.is_empty() || name.is_empty() {
                     return Err("Enter a project and a role".into());
                 }
@@ -297,7 +346,10 @@ fn start(core: Core) -> Window {
     wire(&ui);
     let sent: Rc<RefCell<VecDeque<(Command, Then)>>> = Rc::default();
     let queue = sent.clone();
-    let mut app = App::new(&ui, Box::new(move |c, then| queue.borrow_mut().push_back((c, then))));
+    let mut app = App::new(
+        &ui,
+        Box::new(move |c, then| queue.borrow_mut().push_back((c, then))),
+    );
     let ahead: Rc<Cell<Duration>> = Rc::default();
     let (clock, began) = (ahead.clone(), Instant::now());
     app.now = Box::new(move || began + clock.get());
@@ -330,10 +382,7 @@ impl Window {
                 None => quiet += 1,
                 Some((command, then)) => {
                     quiet = 0;
-                    let changes = !matches!(
-                        command,
-                        Command::Overview {} | Command::Activity {}
-                    );
+                    let changes = !matches!(command, Command::Overview {} | Command::Activity {});
                     let said = self.core.borrow_mut().run(command);
                     let changed = changes && said.is_ok();
                     with(move |app, _| then(app, said));
@@ -358,7 +407,8 @@ impl Window {
 
     /// Longer than the delay before an allow button works.
     fn delay(&self) {
-        self.ahead.set(self.ahead.get() + Duration::from_millis(1100));
+        self.ahead
+            .set(self.ahead.get() + Duration::from_millis(1100));
         mock_elapsed_time(1100);
         self.settle();
     }
@@ -373,7 +423,10 @@ impl Window {
     fn text(&self) -> String {
         let mut out = String::new();
         for e in self.elements() {
-            for part in [e.accessible_label(), e.accessible_value()].into_iter().flatten() {
+            for part in [e.accessible_label(), e.accessible_value()]
+                .into_iter()
+                .flatten()
+            {
                 out.push_str(&part);
                 out.push('\n');
             }
@@ -422,7 +475,10 @@ impl Window {
     }
 
     fn value(&self, label: &str) -> String {
-        self.field(label).accessible_value().unwrap_or_default().into()
+        self.field(label)
+            .accessible_value()
+            .unwrap_or_default()
+            .into()
     }
 
     /// What the password fields hold.
@@ -447,7 +503,11 @@ impl Window {
         self.click(&self.find(label));
         self.settle();
         for _ in 0..steps.abs() {
-            self.key(if steps > 0 { Key::DownArrow } else { Key::UpArrow });
+            self.key(if steps > 0 {
+                Key::DownArrow
+            } else {
+                Key::UpArrow
+            });
         }
         self.key(Key::Return);
     }
@@ -539,12 +599,15 @@ fn create_password_opens_the_app_and_the_fields_leave() {
 fn a_secret_is_added() {
     let w = start(Core::new("empty"));
     w.press("Add secret");
-    // "Something else", Cloudflare, DigitalOcean, GitHub.
-    w.choose("Service", 3);
+    // "Something else", Anthropic, Cloudflare, DigitalOcean, GitHub.
+    w.choose("Service", 4);
     assert_eq!(w.value("API address"), "https://api.github.com");
     w.type_into("Secret value", "ghp_test_value");
     w.press("Save");
-    assert_eq!(w.core.borrow().secrets[0]["base_url"], "https://api.github.com");
+    assert_eq!(
+        w.core.borrow().secrets[0]["base_url"],
+        "https://api.github.com"
+    );
     assert!(w.text().contains("github"));
     assert_eq!(w.panel(), "");
     assert!(!w.text().contains("ghp_test_value"));
@@ -598,7 +661,10 @@ fn instructions_are_copied_and_the_token_is_dropped_with_the_panel() {
     assert!(w.text().contains("Copied"));
     let clipboard = i_slint_core::context::with_global_context(
         || unreachable!(),
-        |ctx| ctx.platform().clipboard_text(slint::platform::Clipboard::DefaultClipboard),
+        |ctx| {
+            ctx.platform()
+                .clipboard_text(slint::platform::Clipboard::DefaultClipboard)
+        },
     )
     .unwrap();
     let copied = clipboard.expect("no clipboard");
@@ -621,7 +687,10 @@ fn access_and_the_terminal_switch_are_changed() {
     w.press("Answer in the agent's terminal");
     assert_eq!(w.core.borrow().roles[0]["terminal"], false);
     w.press("Save access");
-    assert_eq!(w.core.borrow().roles[0]["grants"]["github"], json!({"read": "allow", "write": "allow"}));
+    assert_eq!(
+        w.core.borrow().roles[0]["grants"]["github"],
+        json!({"read": "allow", "write": "allow"})
+    );
     let text = w.text();
     assert!(text.contains("change yes"), "{text}");
     assert!(text.contains("Off"));
@@ -659,7 +728,10 @@ fn locking_removes_the_lists_until_the_right_password() {
     w.press("Lock now");
     assert!(w.text().contains("agentkeys is locked"));
     let text = w.text();
-    assert!(!text.contains("github") && !text.contains("builder"), "{text}");
+    assert!(
+        !text.contains("github") && !text.contains("builder"),
+        "{text}"
+    );
     w.unlock("not the password");
     assert!(w.text().contains("Wrong password"));
     assert_eq!(w.passwords(), [""]);
@@ -702,7 +774,10 @@ fn another_question_makes_every_answer_wait_again() {
     }
     w.press("Deny");
     w.press("Deny");
-    assert_eq!(w.core.borrow().answered, [(1, Answer::Deny), (2, Answer::Deny)]);
+    assert_eq!(
+        w.core.borrow().answered,
+        [(1, Answer::Deny), (2, Answer::Deny)]
+    );
 }
 
 #[test]
@@ -786,12 +861,18 @@ fn covers(kind: &str, line: &str) {
 
 #[test]
 fn the_window_button_says_what_it_covers_reading() {
-    covers("read", "15 min covers reading with github, in this agent session only.");
+    covers(
+        "read",
+        "15 min covers reading with github, in this agent session only.",
+    );
 }
 
 #[test]
 fn the_window_button_says_what_it_covers_changing() {
-    covers("call", "15 min covers changing with github, in this agent session only.");
+    covers(
+        "call",
+        "15 min covers changing with github, in this agent session only.",
+    );
 }
 
 #[test]
@@ -808,7 +889,11 @@ fn activity_says_where_an_answer_came_from() {
     }
 }
 
-const EVERY_ROLE: [&str; 3] = ["Connect shop/builder", "Connect shop/reader", "Connect blog/writer"];
+const EVERY_ROLE: [&str; 3] = [
+    "Connect shop/builder",
+    "Connect shop/reader",
+    "Connect blog/writer",
+];
 
 #[test]
 fn after_a_reset_every_role_is_listed_to_connect_again() {
@@ -962,6 +1047,80 @@ fn another_question_keeps_the_scroll_position_and_focus_of_the_first() {
     assert_eq!(w.focused(), "scroll:q1");
     w.key(Key::DownArrow);
     assert_eq!(w.offset("q1"), 80.0);
+}
+
+#[test]
+fn headers_and_form_data_are_set_by_a_preset_and_kept_by_an_edit() {
+    let w = start(Core::new("filled"));
+    w.press("Add secret");
+    // Anthropic is the first known service.
+    w.choose("Service", 1);
+    w.type_into("Secret value", "sk-test");
+    w.press("Save");
+    let saved = |name: &str| {
+        let core = w.core.borrow();
+        core.secrets
+            .iter()
+            .find(|s| s["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let headers = json!({"anthropic-version": "2026-10-21"});
+    assert_eq!(saved("anthropic")["headers"], headers);
+    assert_eq!(saved("anthropic")["form"], false);
+    w.change(|c| {
+        let s = c
+            .secrets
+            .iter_mut()
+            .find(|s| s["name"] == "anthropic")
+            .unwrap();
+        s["form"] = json!(true);
+    });
+    w.press("anthropic");
+    w.press("Save");
+    assert_eq!(w.panel(), "");
+    assert_eq!(saved("anthropic")["headers"], headers);
+    assert_eq!(saved("anthropic")["form"], true);
+}
+
+#[test]
+fn a_header_without_a_colon_is_refused() {
+    let w = start(Core::new("filled"));
+    w.ui.window().set_size(LogicalSize::new(980.0, 1400.0));
+    w.press("github");
+    w.press("Advanced");
+    // Typed, as a person does.
+    w.click(&w.field("Extra headers"));
+    for c in "nonsense".chars() {
+        let text = SharedString::from(c);
+        w.ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        w.ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    w.settle();
+    w.press("Save");
+    assert!(
+        w.text().contains("Write each header as Name: value"),
+        "{}",
+        w.text()
+    );
+    assert_eq!(w.panel(), "secret");
+}
+
+#[test]
+fn an_agent_that_reads_the_token_from_a_file_gets_the_line_for_it() {
+    let w = start(Core::new("filled"));
+    w.ui.window().set_size(LogicalSize::new(980.0, 1400.0));
+    new_token(&w);
+    assert!(w.all("Token line").is_empty());
+    // Continue is the fifth.
+    w.choose("Agent", 4);
+    assert!(!w.value("Instructions").contains("ak_000000"));
+    assert!(w.value("Token line").starts_with("AGENTKEYS_TOKEN=ak_"));
+    assert!(w.text().contains(".continue/.env"));
+    w.press("Done");
+    assert!(!w.token_on_screen(), "{}", w.text());
 }
 
 /* ---- more than the 28 ---- */

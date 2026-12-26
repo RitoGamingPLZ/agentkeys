@@ -128,5 +128,4 @@ mod tests {
         };
         assert_eq!(asker(&q), "shop/builder (claude-code)");
     }
-
 }

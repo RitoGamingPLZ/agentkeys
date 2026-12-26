@@ -166,5 +166,4 @@ mod tests {
         assert!(!may_answer(&unlock, Answer::Once, &gate, later));
         assert!(may_answer(&unlock, Answer::Deny, &gate, later));
     }
-
 }

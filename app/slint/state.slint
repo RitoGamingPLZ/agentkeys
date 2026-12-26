@@ -95,6 +95,10 @@ export global SecretForm {
     in-out property <int> how;
     in-out property <string> how-name;
     in-out property <string> prefix;
+    // Fixed headers and form data.
+    in-out property <bool> advanced;
+    in-out property <string> headers;
+    in-out property <bool> form-data;
     in property <[string]> used-by;
     callback picked(int);
 }
@@ -124,5 +128,10 @@ export global ConnectForm {
     in property <bool> ignore-file;
     in property <string> warning;
     in-out property <bool> copied;
+    // The `.env` file that takes the token and its line, for the agents
+    // whose settings read it from there.
+    in property <string> env-file;
+    in property <string> env-line;
+    in-out property <bool> line-copied;
     callback picked;
 }

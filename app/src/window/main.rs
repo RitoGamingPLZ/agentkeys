@@ -186,7 +186,10 @@ fn run(core: Arc<Client>) -> Result<(), slint::PlatformError> {
     wire(&ui);
     ui.window().on_winit_window_event(|_, event| {
         use winit::event::WindowEvent;
-        if matches!(event, WindowEvent::Focused(true) | WindowEvent::Occluded(false)) {
+        if matches!(
+            event,
+            WindowEvent::Focused(true) | WindowEvent::Occluded(false)
+        ) {
             with(|app, _| app.came_forward());
         }
         EventResult::Propagate

@@ -43,6 +43,10 @@ pub struct Secret {
     pub always_ask: bool,
     pub send: SendAs,
     #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub form: bool,
+    #[serde(default)]
     pub has_value: Option<bool>,
 }
 
@@ -129,30 +133,105 @@ pub struct Event {
     pub answered_in: Option<String>,
 }
 
+/// A service people know: what choosing it fills in.
+pub struct Service {
+    pub label: &'static str,
+    pub name: &'static str,
+    pub address: &'static str,
+    /// The header that takes the secret; `None`: `Authorization: Bearer`.
+    pub header: Option<&'static str>,
+    /// A fixed header it wants with every request.
+    pub fixed: Option<(&'static str, &'static str)>,
+    /// Bodies are sent as form data.
+    pub form: bool,
+}
+
+const fn service(label: &'static str, name: &'static str, address: &'static str) -> Service {
+    Service {
+        label,
+        name,
+        address,
+        header: None,
+        fixed: None,
+        form: false,
+    }
+}
+
 /// Addresses come from this list or from the person, never from an agent:
 /// a wrong one would send the secret to someone else.
-pub const SERVICES: &[(&str, &str, &str, Option<&str>)] = &[
-    ("Cloudflare", "cloudflare", "https://api.cloudflare.com/client/v4", None),
-    ("DigitalOcean", "digitalocean", "https://api.digitalocean.com/v2", None),
-    ("GitHub", "github", "https://api.github.com", None),
-    ("GitLab", "gitlab", "https://gitlab.com/api/v4", Some("PRIVATE-TOKEN")),
-    ("Linear", "linear", "https://api.linear.app", Some("Authorization")),
-    ("Neon", "neon", "https://console.neon.tech/api/v2", None),
-    ("Netlify", "netlify", "https://api.netlify.com/api/v1", None),
-    ("OpenAI", "openai", "https://api.openai.com/v1", None),
-    ("OpenRouter", "openrouter", "https://openrouter.ai/api/v1", None),
-    ("Render", "render", "https://api.render.com/v1", None),
-    ("Resend", "resend", "https://api.resend.com", None),
-    ("Sentry", "sentry", "https://sentry.io/api/0", None),
-    ("Supabase (management)", "supabase", "https://api.supabase.com", None),
-    ("Vercel", "vercel", "https://api.vercel.com", None),
+pub const SERVICES: &[Service] = &[
+    Service {
+        header: Some("x-api-key"),
+        fixed: Some(("anthropic-version", "2026-10-21")),
+        ..service("Anthropic", "anthropic", "https://api.anthropic.com")
+    },
+    service(
+        "Cloudflare",
+        "cloudflare",
+        "https://api.cloudflare.com/client/v4",
+    ),
+    service(
+        "DigitalOcean",
+        "digitalocean",
+        "https://api.digitalocean.com/v2",
+    ),
+    service("GitHub", "github", "https://api.github.com"),
+    Service {
+        header: Some("PRIVATE-TOKEN"),
+        ..service("GitLab", "gitlab", "https://gitlab.com/api/v4")
+    },
+    Service {
+        header: Some("Authorization"),
+        ..service("Linear", "linear", "https://api.linear.app")
+    },
+    service("Neon", "neon", "https://console.neon.tech/api/v2"),
+    service("Netlify", "netlify", "https://api.netlify.com/api/v1"),
+    Service {
+        fixed: Some(("Notion-Version", "2026-12-01")),
+        ..service("Notion", "notion", "https://api.notion.com")
+    },
+    service("OpenAI", "openai", "https://api.openai.com/v1"),
+    service("OpenRouter", "openrouter", "https://openrouter.ai/api/v1"),
+    service("Render", "render", "https://api.render.com/v1"),
+    service("Resend", "resend", "https://api.resend.com"),
+    service("Sentry", "sentry", "https://sentry.io/api/0"),
+    Service {
+        form: true,
+        ..service("Stripe", "stripe", "https://api.stripe.com")
+    },
+    service(
+        "Supabase (management)",
+        "supabase",
+        "https://api.supabase.com",
+    ),
+    service("Vercel", "vercel", "https://api.vercel.com"),
 ];
+
+/// `name: value` per line, as the form shows the fixed headers.
+pub fn header_lines(headers: &BTreeMap<String, String>) -> String {
+    let lines: Vec<String> = headers.iter().map(|(n, v)| format!("{n}: {v}")).collect();
+    lines.join("\n")
+}
+
+/// The broker checks the names and values when the secret is saved.
+fn parse_headers(text: &str) -> Result<BTreeMap<String, String>, &'static str> {
+    const WRONG: &str = "Write each header as Name: value, each name once.";
+    let mut headers = BTreeMap::new();
+    for line in text.split('\n').filter(|l| !l.trim().is_empty()) {
+        let (name, value) = line.split_once(':').ok_or(WRONG)?;
+        let old = headers.insert(name.trim().to_string(), value.trim().to_string());
+        if old.is_some() {
+            return Err(WRONG);
+        }
+    }
+    Ok(headers)
+}
 
 /// The known service an agent asked for by name, if any.
 pub fn guess_service(wanted: &str) -> Option<usize> {
     let wanted = wanted.to_lowercase();
-    SERVICES.iter().position(|(label, ..)| {
-        let first = label.split(' ').next().unwrap_or(label).to_lowercase();
+    SERVICES.iter().position(|s| {
+        let first = s.label.split(' ').next().unwrap_or(s.label).to_lowercase();
         wanted.contains(&first)
     })
 }
@@ -183,10 +262,14 @@ pub struct SecretInput {
     pub how: i32,
     pub how_name: String,
     pub prefix: String,
+    /// Fixed headers, `name: value` per line.
+    pub headers: String,
+    /// Bodies go as form data.
+    pub form: bool,
 }
 
 /// The arguments of `save_secret`: the entry and the value, if one was typed.
-pub fn secret_entry(f: SecretInput) -> (Value, Option<Hidden>) {
+pub fn secret_entry(f: SecretInput) -> Result<(Value, Option<Hidden>), &'static str> {
     let how_name = f.how_name.trim();
     let send = match f.how {
         1 => {
@@ -198,7 +281,12 @@ pub fn secret_entry(f: SecretInput) -> (Value, Option<Hidden>) {
         _ => json!({"type": "bearer"}),
     };
     let project = Some(f.project.trim()).filter(|p| !p.is_empty());
-    let paths: Vec<&str> = f.paths.split('\n').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let paths: Vec<&str> = f
+        .paths
+        .split('\n')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
     let entry = json!({
         "name": f.name.trim(),
         "description": f.description.trim(),
@@ -207,8 +295,10 @@ pub fn secret_entry(f: SecretInput) -> (Value, Option<Hidden>) {
         "paths": paths,
         "always_ask": f.always_ask,
         "send": send,
+        "headers": parse_headers(&f.headers)?,
+        "form": f.form,
     });
-    (entry, Some(f.value).filter(|v| !v.is_empty()))
+    Ok((entry, Some(f.value).filter(|v| !v.is_empty())))
 }
 
 /// The roles that may use a secret.
@@ -300,7 +390,11 @@ pub const KINDS: [(Level, Level); 5] = [
 pub fn grantable<'a>(secrets: &'a [Secret], project: &str) -> Vec<&'a Secret> {
     secrets
         .iter()
-        .filter(|s| s.project.as_deref().is_none_or(|p| p.is_empty() || p == project))
+        .filter(|s| {
+            s.project
+                .as_deref()
+                .is_none_or(|p| p.is_empty() || p == project)
+        })
         .collect()
 }
 
@@ -310,7 +404,10 @@ pub fn grants_value(grants: &BTreeMap<String, Grant>) -> Value {
         .iter()
         .filter(|(_, g)| g.read != Level::Off || g.write != Level::Off)
         .map(|(name, g)| {
-            (name.clone(), json!({"read": g.read.word(), "write": g.write.word()}))
+            (
+                name.clone(),
+                json!({"read": g.read.word(), "write": g.write.word()}),
+            )
         })
         .collect();
     Value::Object(given)
@@ -356,7 +453,9 @@ pub fn until_text(unlocked_until: Option<DateTime<Utc>>) -> String {
 }
 
 pub fn event_time(time: DateTime<Utc>) -> String {
-    time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string()
+    time.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 /// Who asks.
@@ -388,23 +487,37 @@ pub fn password_problem(first: &str, again: &str, new: bool) -> Option<&'static 
 pub struct Way {
     pub label: &'static str,
     pub hint: &'static str,
-    /// Holds the token: wiped when dropped.
+    /// Holds the token, unless the agent reads it from `env`: wiped when
+    /// dropped.
     pub code: Hidden,
-}
-
-impl Way {
-    /// The file it goes into holds the token.
-    pub fn ignore_file(&self) -> bool {
-        self.hint.contains("config") || self.hint.contains("json")
-    }
+    /// The file it goes into holds the token and belongs in `.gitignore`.
+    pub ignore_file: bool,
+    /// The `.env` file that takes the token, and the line for it.
+    pub env: Option<(&'static str, Hidden)>,
 }
 
 /// The settings for each kind of agent. `token` is a role's, shown this once.
 pub fn connect_ways(url: &str, token: &str) -> Vec<Way> {
     let auth = Hidden::new(format!("Bearer {token}"));
     let auth: &str = &auth;
+    let headers = json!({"Authorization": auth});
     let pretty = |v: Value| Hidden::new(serde_json::to_string_pretty(&v).unwrap_or_default());
-    let way = |label, hint, code: Hidden| Way { label, hint, code };
+    let way = |label, hint, code: Hidden| Way {
+        label,
+        hint,
+        code,
+        ignore_file: false,
+        env: None,
+    };
+    let in_project = |label, hint, code: Hidden| Way {
+        ignore_file: true,
+        ..way(label, hint, code)
+    };
+    // For the two agents whose config can read the token from an .env file.
+    let from_env = |label, hint, code: Hidden, file| Way {
+        env: Some((file, Hidden::new(format!("AGENTKEYS_TOKEN={token}")))),
+        ..way(label, hint, code)
+    };
     vec![
         way(
             "Claude Code (also inside T3 Code)",
@@ -413,7 +526,7 @@ pub fn connect_ways(url: &str, token: &str) -> Vec<Way> {
                 "claude mcp add --transport http agentkeys {url} --header \"Authorization: {auth}\""
             )),
         ),
-        way(
+        in_project(
             "Codex (also inside T3 Code)",
             "Put this in .codex/config.toml in the project folder. Codex must trust the project.",
             Hidden::new(format!(
@@ -421,26 +534,63 @@ pub fn connect_ways(url: &str, token: &str) -> Vec<Way> {
             )),
         ),
         way(
+            "VS Code (Copilot)",
+            "Save as ~/.copilot/mcp-config.json. This file of yours keeps the token, so all your projects act as this role.",
+            pretty(
+                json!({"mcpServers": {"agentkeys": {"type": "http", "url": url, "headers": headers, "tools": ["*"]}}}),
+            ),
+        ),
+        way(
+            "Zed",
+            "Run \"zed: open settings file\" and merge this in. Your settings keep the token, so all your projects act as this role.",
+            pretty(json!({"context_servers": {"agentkeys": {"url": url, "headers": headers}}})),
+        ),
+        from_env(
+            "Continue",
+            "Save as .continue/mcpServers/agentkeys.yaml in the project folder:",
+            Hidden::new(format!(
+                "name: agentkeys\nversion: 0.0.1\nschema: v1\nmcpServers:\n  - name: agentkeys\n    type: streamable-http\n    url: {url}\n    requestOptions:\n      headers:\n        Authorization: \"Bearer ${{{{ secrets.AGENTKEYS_TOKEN }}}}\""
+            )),
+            ".continue/.env",
+        ),
+        in_project(
+            "Roo Code",
+            "Save as .roo/mcp.json in the project folder:",
+            pretty(
+                json!({"mcpServers": {"agentkeys": {"type": "streamable-http", "url": url, "headers": headers}}}),
+            ),
+        ),
+        from_env(
+            "Gemini CLI",
+            "Save as .gemini/settings.json in the project folder:",
+            pretty(
+                json!({"mcpServers": {"agentkeys": {"httpUrl": url, "headers": {"Authorization": "Bearer ${AGENTKEYS_TOKEN}"}}}}),
+            ),
+            ".gemini/.env",
+        ),
+        in_project(
             "OpenCode",
             "Put this in opencode.json in the project folder:",
-            pretty(json!({"mcp": {"agentkeys": {"type": "remote", "url": url, "oauth": false, "headers": {"Authorization": auth}, "timeout": 150000}}})),
+            pretty(
+                json!({"mcp": {"agentkeys": {"type": "remote", "url": url, "oauth": false, "headers": headers, "timeout": 150000}}}),
+            ),
         ),
-        way(
+        in_project(
             "Antigravity",
             "Put this in .agents/mcp_config.json in the project folder:",
-            pretty(json!({"mcpServers": {"agentkeys": {"serverUrl": url, "headers": {"Authorization": auth}}}})),
+            pretty(json!({"mcpServers": {"agentkeys": {"serverUrl": url, "headers": headers}}})),
         ),
-        way(
-            "Kimi",
-            "Run this. Kimi then uses this role in every project:",
-            Hidden::new(format!(
-                "kimi mcp add --transport http --header \"Authorization:{auth}\" agentkeys {url}"
-            )),
+        in_project(
+            "Kimi Code",
+            "Put this in .kimi-code/mcp.json in the project folder:",
+            pretty(json!({"mcpServers": {"agentkeys": {"url": url, "headers": headers}}})),
         ),
-        way(
+        in_project(
             "Another agent",
             "Most agents take this MCP setting:",
-            pretty(json!({"mcpServers": {"agentkeys": {"type": "http", "url": url, "headers": {"Authorization": auth}}}})),
+            pretty(
+                json!({"mcpServers": {"agentkeys": {"type": "http", "url": url, "headers": headers}}}),
+            ),
         ),
     ]
 }
@@ -482,6 +632,8 @@ mod tests {
             paths: Vec::new(),
             always_ask: false,
             send: SendAs::Bearer,
+            headers: BTreeMap::new(),
+            form: false,
             has_value: Some(true),
         }
     }
@@ -496,19 +648,37 @@ mod tests {
             paths: "/a\n\n  /b  \n".into(),
             how: 1,
             how_name: " PRIVATE-TOKEN ".into(),
+            headers: " X-One :  1:2 \n\nX-Two: b".into(),
+            form: true,
             ..Default::default()
-        });
+        })
+        .unwrap();
         assert!(value.is_none());
         let entry: agentkeys_broker::SecretEntry = serde_json::from_value(entry).unwrap();
         assert_eq!(entry.name, "gitlab");
         assert_eq!(entry.project, None);
         assert_eq!(entry.paths, ["/a", "/b"]);
+        assert!(entry.form);
+        let headers = BTreeMap::from([("X-One", "1:2"), ("X-Two", "b")])
+            .into_iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(entry.headers, headers);
+        assert_eq!(header_lines(&headers), "X-One: 1:2\nX-Two: b");
+        for wrong in ["no colon", "a: 1\na: 2"] {
+            let input = SecretInput {
+                headers: wrong.into(),
+                ..Default::default()
+            };
+            assert!(secret_entry(input).is_err(), "{wrong}");
+        }
         for how in 0..4 {
             let (entry, _) = secret_entry(SecretInput {
                 how,
                 prefix: "token ".into(),
                 ..Default::default()
-            });
+            })
+            .unwrap();
             serde_json::from_value::<agentkeys_broker::SecretEntry>(entry).unwrap();
         }
     }
@@ -516,7 +686,13 @@ mod tests {
     #[test]
     fn grants_without_access_are_left_out() {
         let grants = BTreeMap::from([
-            ("a".to_string(), Grant { read: Level::Allow, write: Level::Ask }),
+            (
+                "a".to_string(),
+                Grant {
+                    read: Level::Allow,
+                    write: Level::Ask,
+                },
+            ),
             ("b".to_string(), Grant::default()),
         ]);
         let value = grants_value(&grants);
@@ -530,8 +706,8 @@ mod tests {
 
     #[test]
     fn the_service_is_guessed_by_name_and_names_stay_free() {
-        assert_eq!(guess_service("Vercel logs"), Some(13));
-        assert_eq!(guess_service("supabase"), Some(12));
+        assert_eq!(guess_service("Vercel logs"), Some(16));
+        assert_eq!(guess_service("supabase"), Some(15));
         assert_eq!(guess_service("https://evil.example"), None);
         let secrets = [secret("github", None), secret("github-2", None)];
         assert_eq!(free_name(&secrets, "github"), "github-3");
@@ -540,15 +716,27 @@ mod tests {
 
     #[test]
     fn a_role_is_offered_global_secrets_and_those_of_its_project() {
-        let secrets = [secret("a", None), secret("b", Some("shop")), secret("c", Some("blog"))];
-        let names = |p| grantable(&secrets, p).iter().map(|s| s.name.as_str()).collect::<String>();
+        let secrets = [
+            secret("a", None),
+            secret("b", Some("shop")),
+            secret("c", Some("blog")),
+        ];
+        let names = |p| {
+            grantable(&secrets, p)
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<String>()
+        };
         assert_eq!(names("shop"), "ab");
         assert_eq!(names(""), "a");
     }
 
     #[test]
     fn password_checks_come_in_order() {
-        assert_eq!(password_problem("short", "x", true), Some("Use at least 10 characters."));
+        assert_eq!(
+            password_problem("short", "x", true),
+            Some("Use at least 10 characters.")
+        );
         assert_eq!(
             password_problem("0123456789", "0123456780", true),
             Some("The two passwords are not the same.")
@@ -560,7 +748,10 @@ mod tests {
     fn times_and_decisions_read_as_before() {
         let now: DateTime<Utc> = "2026-12-26T12:00:00Z".parse().unwrap();
         assert_eq!(when("2026-12-26T09:05:00Z".parse().unwrap(), now), "09:05");
-        assert_eq!(when("2026-12-27T09:05:00Z".parse().unwrap(), now), "Sun 09:05");
+        assert_eq!(
+            when("2026-12-27T09:05:00Z".parse().unwrap(), now),
+            "Sun 09:05"
+        );
         let mut event = Event {
             created_at: now,
             session: None,
@@ -578,14 +769,35 @@ mod tests {
     }
 
     #[test]
-    fn every_way_to_connect_carries_the_token_and_the_address() {
-        let ways = connect_ways("http://127.0.0.1:47321/mcp", "ak_123");
+    fn every_way_to_connect_has_the_address_and_the_token_only_where_it_belongs() {
+        let url = "http://127.0.0.1:47321/mcp";
+        let ways = connect_ways(url, "ak_123");
         for way in &ways {
-            assert!(way.code.contains("Bearer ak_123"), "{}", way.label);
-            assert!(way.code.contains("http://127.0.0.1:47321/mcp"), "{}", way.label);
+            assert!(way.code.contains(url), "{}", way.label);
+            match &way.env {
+                Some((file, line)) => {
+                    assert!(!way.code.contains("ak_123"), "{}", way.label);
+                    assert!(way.code.contains("AGENTKEYS_TOKEN"), "{}", way.label);
+                    assert_eq!(line.as_str(), "AGENTKEYS_TOKEN=ak_123");
+                    assert!(file.ends_with("/.env"));
+                }
+                None => assert!(way.code.contains("Bearer ak_123"), "{}", way.label),
+            }
+            if way.code.starts_with('{') {
+                serde_json::from_str::<Value>(&way.code).unwrap();
+            }
         }
         assert!(ways[1].code.starts_with("[mcp_servers.agentkeys]"));
-        let ignored: Vec<bool> = ways.iter().map(Way::ignore_file).collect();
-        assert_eq!(ignored, [false, true, true, true, false, false]);
+        assert!(
+            ways[4]
+                .code
+                .contains("\"Bearer ${{ secrets.AGENTKEYS_TOKEN }}\"")
+        );
+        let env: Vec<&str> = ways
+            .iter()
+            .filter(|w| w.env.is_some())
+            .map(|w| w.label)
+            .collect();
+        assert_eq!(env, ["Continue", "Gemini CLI"]);
     }
 }

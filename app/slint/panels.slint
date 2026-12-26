@@ -135,6 +135,23 @@ component SecretBody inherits VerticalLayout {
         hint: "One pattern per line. Empty: every path.";
         TextEdit { height: 72px; text <=> SecretForm.paths; accessible-label: "Allowed paths"; placeholder-text: "/repos/.*"; }
     }
+    Left {
+        Button {
+            text: (SecretForm.advanced ? "v  " : ">  ") + "Advanced";
+            label: "Advanced";
+            subtle: true;
+            clicked => { SecretForm.advanced = !SecretForm.advanced; }
+        }
+    }
+    if SecretForm.advanced: Labelled {
+        text: "Extra headers";
+        hint: "One per line, Name: value. Not encrypted and shown in questions: never put a secret here.";
+        TextEdit { height: 72px; text <=> SecretForm.headers; accessible-label: "Extra headers"; placeholder-text: "anthropic-version: 2026-10-21"; }
+    }
+    if SecretForm.advanced: CheckBox {
+        text: "Send request bodies as form data (not JSON)";
+        checked <=> SecretForm.form-data;
+    }
     if !SecretForm.is-new: Heading { text: "Used by"; }
     if !SecretForm.is-new && SecretForm.used-by.length == 0: Small { text: "No role may use it yet."; }
     for id in SecretForm.used-by: Link {
@@ -276,6 +293,20 @@ component ConnectBody inherits VerticalLayout {
         }
     }
     if ConnectForm.ignore-file: Small { text: "Add this file to .gitignore: it contains the role's token."; }
+    if ConnectForm.env-file != "": VerticalLayout {
+        spacing: 10px;
+        Words { text: "Then put the token in " + ConnectForm.env-file + " and keep that file out of git:"; }
+        line := Code { text: ConnectForm.env-line; label: "Token line"; }
+        Left {
+            Button {
+                text: ConnectForm.line-copied ? "Copied" : "Copy token line";
+                clicked => {
+                    line.copy-all();
+                    ConnectForm.line-copied = true;
+                }
+            }
+        }
+    }
 }
 
 export component Panel inherits Rectangle {

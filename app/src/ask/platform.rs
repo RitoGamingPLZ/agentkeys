@@ -75,4 +75,3 @@ pub fn event_loop(builder: slint::BackendSelector) -> slint::BackendSelector {
     };
     builder
 }
-

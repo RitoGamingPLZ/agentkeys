@@ -131,5 +131,4 @@ mod tests {
         assert_eq!(queue.take(vec![]), Change::Empty);
         assert!(queue.shown.is_none());
     }
-
 }

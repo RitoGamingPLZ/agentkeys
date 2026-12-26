@@ -101,7 +101,10 @@ fn sync<T: Clone + PartialEq + 'static>(
     let mut writes = 0;
     let keys: HashSet<SharedString> = new.iter().map(&key).collect();
     for i in (0..model.row_count()).rev() {
-        if model.row_data(i).is_some_and(|row| !keys.contains(&key(&row))) {
+        if model
+            .row_data(i)
+            .is_some_and(|row| !keys.contains(&key(&row)))
+        {
             model.remove(i);
             writes += 1;
         }
@@ -188,15 +191,21 @@ impl App {
         state.set_secrets(app.secrets.clone().into());
         state.set_roles(app.roles.clone().into());
         state.set_events(app.event_rows.clone().into());
-        ui.global::<RoleForm>().set_grants(app.grant_rows.clone().into());
-        ui.global::<SecretForm>()
-            .set_services(strings(
-                std::iter::once("Something else").chain(SERVICES.iter().map(|s| s.0)).map(Into::into),
-            ));
+        ui.global::<RoleForm>()
+            .set_grants(app.grant_rows.clone().into());
+        ui.global::<SecretForm>().set_services(strings(
+            std::iter::once("Something else")
+                .chain(SERVICES.iter().map(|s| s.label))
+                .map(Into::into),
+        ));
         app
     }
 
-    fn call(&self, command: Command, then: impl FnOnce(&mut App, Result<Value, String>) + std::marker::Send + 'static) {
+    fn call(
+        &self,
+        command: Command,
+        then: impl FnOnce(&mut App, Result<Value, String>) + std::marker::Send + 'static,
+    ) {
         (self.backend)(command, Box::new(then));
     }
 
@@ -234,7 +243,10 @@ impl App {
                 self.draw();
             }
             // The activity is not part of the overview.
-            if self.ui().is_some_and(|ui| ui.global::<Ui>().get_tab() == "activity") {
+            if self
+                .ui()
+                .is_some_and(|ui| ui.global::<Ui>().get_tab() == "activity")
+            {
                 self.fetch_events();
             }
         } else if !same {
@@ -248,9 +260,13 @@ impl App {
         let Some(left) = until.and_then(|t| (t - Utc::now()).to_std().ok()) else {
             return;
         };
-        self.expiry.start(TimerMode::SingleShot, left + Duration::from_millis(500), || {
-            with(|app, _| app.refresh());
-        });
+        self.expiry.start(
+            TimerMode::SingleShot,
+            left + Duration::from_millis(500),
+            || {
+                with(|app, _| app.refresh());
+            },
+        );
     }
 
     /// A computer that slept may have passed the lock time, and a click that
@@ -270,17 +286,31 @@ impl App {
     fn draw_locked(&mut self) {
         let Some(ui) = self.ui() else { return };
         let Some(o) = &self.overview else { return };
-        let base = if !o.ready { "problem" } else { o.vault.as_str() };
+        let base = if !o.ready {
+            "problem"
+        } else {
+            o.vault.as_str()
+        };
         let screen = SharedString::from(base);
         let problem = SharedString::from(text::line(&model::problem_text(o)));
-        let waiting = if o.pending.iter().any(|q| matches!(q.kind, PendingKind::Unlock { .. })) {
+        let waiting = if o
+            .pending
+            .iter()
+            .any(|q| matches!(q.kind, PendingKind::Unlock { .. }))
+        {
             "An agent is waiting for you to unlock."
         } else {
             ""
         };
         let state = ui.global::<Ui>();
         put!(self, state, get_problem, set_problem, problem);
-        put!(self, state, get_waiting, set_waiting, SharedString::from(waiting));
+        put!(
+            self,
+            state,
+            get_waiting,
+            set_waiting,
+            SharedString::from(waiting)
+        );
         // A change elsewhere must not wipe what the person is typing, nor
         // leave the reset screens.
         let now = state.get_screen();
@@ -315,26 +345,60 @@ impl App {
     /// Everything on the open screens.
     fn draw(&mut self) {
         let Some(ui) = self.ui() else { return };
-        let Some(o) = self.open_vault().cloned() else { return };
+        let Some(o) = self.open_vault().cloned() else {
+            return;
+        };
         let state = ui.global::<Ui>();
         if state.get_screen() != "app" {
             self.writes += 1;
             self.clear();
             state.set_screen("app".into());
         }
-        put!(self, state, get_until, set_until, SharedString::from(model::until_text(o.unlocked_until)));
+        put!(
+            self,
+            state,
+            get_until,
+            set_until,
+            SharedString::from(model::until_text(o.unlocked_until))
+        );
         put!(self, state, get_paused, set_paused, o.paused);
-        put!(self, state, get_unlock_minutes, set_unlock_minutes, o.unlock_minutes as i32);
+        put!(
+            self,
+            state,
+            get_unlock_minutes,
+            set_unlock_minutes,
+            o.unlock_minutes as i32
+        );
         put!(self, state, get_autostart, set_autostart, o.autostart);
-        put!(self, state, get_folder, set_folder, SharedString::from(text::line(&o.folder)));
-        put!(self, state, get_address, set_address, SharedString::from(text::line(&o.url)));
+        put!(
+            self,
+            state,
+            get_folder,
+            set_folder,
+            SharedString::from(text::line(&o.folder))
+        );
+        put!(
+            self,
+            state,
+            get_address,
+            set_address,
+            SharedString::from(text::line(&o.url))
+        );
         let version = format!("agentkeys {}, built on mcp-warden (Apache-2.0)", o.version);
-        put!(self, state, get_version, set_version, SharedString::from(version));
+        put!(
+            self,
+            state,
+            get_version,
+            set_version,
+            SharedString::from(version)
+        );
         let focused = ui.global::<Focus>().get_has();
         self.draw_list();
         self.draw_notices();
         // The row under the keyboard may have moved.
-        if state.get_panel() == "" && (focused.starts_with("secret:") || focused.starts_with("role:")) {
+        if state.get_panel() == ""
+            && (focused.starts_with("secret:") || focused.starts_with("role:"))
+        {
             ui.global::<Focus>().set_want(focused);
         }
     }
@@ -342,7 +406,9 @@ impl App {
     /// The list of the tab on screen.
     fn draw_list(&mut self) {
         let Some(ui) = self.ui() else { return };
-        let Some(o) = self.open_vault().cloned() else { return };
+        let Some(o) = self.open_vault().cloned() else {
+            return;
+        };
         let state = ui.global::<Ui>();
         let search = state.get_search().to_string();
         let mut empty = ("", "");
@@ -415,7 +481,14 @@ impl App {
                     .map(|e| {
                         let [time, role, client, secret, call, decision] =
                             model::event_row(e).map(SharedString::from);
-                        EventRow { time, role, client, secret, call, decision }
+                        EventRow {
+                            time,
+                            role,
+                            client,
+                            secret,
+                            call,
+                            decision,
+                        }
                     })
                     .collect();
                 if rows.is_empty() {
@@ -431,8 +504,20 @@ impl App {
             _ => {}
         }
         put!(self, state, get_list_height, set_list_height, height);
-        put!(self, state, get_empty_title, set_empty_title, SharedString::from(empty.0));
-        put!(self, state, get_empty_text, set_empty_text, SharedString::from(empty.1));
+        put!(
+            self,
+            state,
+            get_empty_title,
+            set_empty_title,
+            SharedString::from(empty.0)
+        );
+        put!(
+            self,
+            state,
+            get_empty_text,
+            set_empty_text,
+            SharedString::from(empty.1)
+        );
     }
 
     fn fetch_events(&mut self) {
@@ -454,7 +539,9 @@ impl App {
         if self.ui().is_none() {
             return;
         }
-        let Some(o) = self.open_vault().cloned() else { return };
+        let Some(o) = self.open_vault().cloned() else {
+            return;
+        };
         let mut out: Vec<Notice> = Vec::new();
         let banner = |key: &str, text: &str| Notice {
             key: key.into(),
@@ -469,7 +556,10 @@ impl App {
             out.push(banner("problem", &line(problem)));
         }
         if o.paused {
-            out.push(banner("paused", "All agents are paused. They get nothing until you resume."));
+            out.push(banner(
+                "paused",
+                "All agents are paused. They get nothing until you resume.",
+            ));
         }
         if o.port_warning {
             out.push(banner("port", ""));
@@ -497,11 +587,14 @@ impl App {
         let mut calls = false;
         for q in model::questions(&o) {
             let key = model::question_key(q);
-            let state = self.questions.entry(key.clone()).or_insert_with(|| Question {
-                gate: Gate::new(now),
-                sent: false,
-                offset: 0.0,
-            });
+            let state = self
+                .questions
+                .entry(key.clone())
+                .or_insert_with(|| Question {
+                    gate: Gate::new(now),
+                    sent: false,
+                    offset: 0.0,
+                });
             let asker = model::asker(q).into();
             match &q.kind {
                 PendingKind::Call {
@@ -538,7 +631,9 @@ impl App {
                         ..Default::default()
                     });
                 }
-                PendingKind::Access { service, reason, .. } => out.push(Notice {
+                PendingKind::Access {
+                    service, reason, ..
+                } => out.push(Notice {
                     key: key.into(),
                     kind: "access".into(),
                     asker,
@@ -560,19 +655,26 @@ impl App {
         if !calls {
             self.clock.stop();
         } else if !self.clock.running() {
-            self.clock.start(TimerMode::Repeated, Duration::from_secs(1), || {
-                with(|app, _| app.tick());
-            });
+            self.clock
+                .start(TimerMode::Repeated, Duration::from_secs(1), || {
+                    with(|app, _| app.tick());
+                });
         }
     }
 
     /// The countdowns.
     fn tick(&mut self) {
-        let Some(o) = self.overview.as_ref() else { return };
+        let Some(o) = self.overview.as_ref() else {
+            return;
+        };
         for i in 0..self.notices.row_count() {
-            let Some(mut n) = self.notices.row_data(i) else { continue };
+            let Some(mut n) = self.notices.row_data(i) else {
+                continue;
+            };
             let expires = model::questions(o).find_map(|q| match &q.kind {
-                PendingKind::Call { expires_at, .. } if model::question_key(q) == n.key.as_str() => {
+                PendingKind::Call { expires_at, .. }
+                    if model::question_key(q) == n.key.as_str() =>
+                {
                     Some(*expires_at)
                 }
                 _ => None,
@@ -614,8 +716,12 @@ impl App {
     fn show_gates(&mut self) {
         let now = (self.now)();
         for i in 0..self.notices.row_count() {
-            let Some(mut n) = self.notices.row_data(i) else { continue };
-            let Some(q) = self.questions.get(n.key.as_str()) else { continue };
+            let Some(mut n) = self.notices.row_data(i) else {
+                continue;
+            };
+            let Some(q) = self.questions.get(n.key.as_str()) else {
+                continue;
+            };
             if n.kind != "call" {
                 continue;
             }
@@ -703,7 +809,9 @@ impl App {
         state.set_lock_error("".into());
         state.set_lock_busy(true);
         let password = Hidden::new(first.to_owned());
-        self.call(Command::CreateVault { password }, |app, said| app.locked_reply(said));
+        self.call(Command::CreateVault { password }, |app, said| {
+            app.locked_reply(said)
+        });
         true
     }
 
@@ -713,7 +821,9 @@ impl App {
         state.set_lock_error("".into());
         state.set_lock_busy(true);
         let password = Hidden::new(password.to_owned());
-        self.call(Command::Unlock { password }, |app, said| app.locked_reply(said));
+        self.call(Command::Unlock { password }, |app, said| {
+            app.locked_reply(said)
+        });
     }
 
     fn locked_reply(&mut self, said: Result<Value, String>) {
@@ -730,13 +840,10 @@ impl App {
         let Some(ui) = self.ui() else { return };
         ui.global::<Ui>().set_lock_busy(true);
         self.call(Command::ResetVault {}, |app, said| {
-            match &said {
-                // Listed for connecting again once there is a password.
-                Ok(ids) => {
-                    app.reconnected.clear();
-                    app.reconnect = serde_json::from_value(ids.clone()).unwrap_or_default();
-                }
-                Err(_) => {}
+            // Listed for connecting again once there is a password.
+            if let Ok(ids) = &said {
+                app.reconnected.clear();
+                app.reconnect = serde_json::from_value(ids.clone()).unwrap_or_default();
             }
             app.locked_reply(said);
         });
@@ -751,7 +858,10 @@ impl App {
             "deny" => self.answer(key, Answer::Deny),
             "done" => {
                 if let Some(id) = self.pending_id(key) {
-                    self.run(Command::Answer { id, answer: Answer::Deny });
+                    self.run(Command::Answer {
+                        id,
+                        answer: Answer::Deny,
+                    });
                 }
             }
             "add" => {
@@ -810,7 +920,9 @@ impl App {
         };
         let (id, kind) = (q.id, q.kind.clone());
         let now = (self.now)();
-        let Some(state) = self.questions.get_mut(key) else { return };
+        let Some(state) = self.questions.get_mut(key) else {
+            return;
+        };
         // The last word is the gate's, with what was on screen last.
         if state.sent || !gate::may_answer(&kind, answer, &state.gate, now) {
             return;
@@ -829,22 +941,25 @@ impl App {
             return;
         }
         self.making_token = true;
-        self.call(Command::NewRoleToken { id: id.clone() }, move |app, said| {
-            app.making_token = false;
-            match said {
-                Ok(Value::String(token)) => {
-                    app.reconnected.insert(id.clone());
-                    app.draw_notices();
-                    app.return_to = format!("connect:{id}");
-                    app.open_connect(&id, token, "");
+        self.call(
+            Command::NewRoleToken { id: id.clone() },
+            move |app, said| {
+                app.making_token = false;
+                match said {
+                    Ok(Value::String(token)) => {
+                        app.reconnected.insert(id.clone());
+                        app.draw_notices();
+                        app.return_to = format!("connect:{id}");
+                        app.open_connect(&id, token, "");
+                    }
+                    Ok(_) => {}
+                    Err(why) => {
+                        app.failure = why;
+                        app.draw_notices();
+                    }
                 }
-                Ok(_) => {}
-                Err(why) => {
-                    app.failure = why;
-                    app.draw_notices();
-                }
-            }
-        });
+            },
+        );
     }
 
     /* ---- the side panel ---- */
@@ -880,9 +995,11 @@ impl App {
         let connect = ui.global::<ConnectForm>();
         connect.set_code("".into());
         connect.set_warning("".into());
+        connect.set_env_line("".into());
         self.ways.clear();
         if give_back && !self.return_to.is_empty() {
-            ui.global::<Focus>().set_want(self.return_to.as_str().into());
+            ui.global::<Focus>()
+                .set_want(self.return_to.as_str().into());
         }
     }
 
@@ -899,7 +1016,9 @@ impl App {
     /// The panel of a secret; `name` empty for a new one.
     fn open_secret(&mut self, name: &str, wanted: Option<u64>, from: &str) {
         let Some(ui) = self.ui() else { return };
-        let Some(o) = self.open_vault().cloned() else { return };
+        let Some(o) = self.open_vault().cloned() else {
+            return;
+        };
         let secret = o.secrets.iter().find(|s| line(&s.name) == name);
         if !name.is_empty() && secret.is_none() {
             return;
@@ -911,13 +1030,23 @@ impl App {
         f.set_is_new(is_new);
         f.set_service(0);
         f.set_name(self.target.as_str().into());
-        f.set_project(secret.and_then(|s| s.project.as_deref()).unwrap_or("").into());
+        f.set_project(
+            secret
+                .and_then(|s| s.project.as_deref())
+                .unwrap_or("")
+                .into(),
+        );
         f.set_projects(strings(model::projects(&o)));
         f.set_value("".into());
         f.set_value_missing(secret.is_some_and(|s| s.has_value == Some(false)));
         f.set_address(secret.map_or("", |s| &s.base_url).into());
         f.set_description(secret.map_or("", |s| &s.description).into());
-        f.set_paths(secret.map(|s| s.paths.join("\n")).unwrap_or_default().into());
+        f.set_paths(
+            secret
+                .map(|s| s.paths.join("\n"))
+                .unwrap_or_default()
+                .into(),
+        );
         f.set_always_ask(secret.is_some_and(|s| s.always_ask));
         f.set_more(false);
         let (how, how_name, prefix) = match secret.map(|s| &s.send) {
@@ -931,7 +1060,16 @@ impl App {
         f.set_how(how);
         f.set_how_name(how_name.into());
         f.set_prefix(prefix.into());
-        f.set_used_by(strings(model::used_by(&o.roles, &self.target).into_iter().map(line)));
+        let headers = secret
+            .map(|s| model::header_lines(&s.headers))
+            .unwrap_or_default();
+        let form = secret.is_some_and(|s| s.form);
+        f.set_advanced(!headers.is_empty() || form);
+        f.set_headers(headers.into());
+        f.set_form_data(form);
+        f.set_used_by(strings(
+            model::used_by(&o.roles, &self.target).into_iter().map(line),
+        ));
         f.set_wanted("".into());
         f.set_wanted_address("".into());
         let question = wanted.and_then(|id| o.pending.iter().find(|q| q.id == id));
@@ -946,32 +1084,49 @@ impl App {
                 self.picked_service(i as i32 + 1);
             }
         }
-        let title = if is_new { "Add secret".to_string() } else { self.target.clone() };
+        let title = if is_new {
+            "Add secret".to_string()
+        } else {
+            self.target.clone()
+        };
         self.panel("secret", &title, from);
     }
 
     pub fn picked_service(&mut self, index: i32) {
         let Some(ui) = self.ui() else { return };
         let Some(o) = &self.overview else { return };
-        let Some(&(_, name, address, header)) =
-            usize::try_from(index - 1).ok().and_then(|i| SERVICES.get(i))
+        let Some(service) = usize::try_from(index - 1)
+            .ok()
+            .and_then(|i| SERVICES.get(i))
         else {
             return;
         };
         let f = ui.global::<SecretForm>();
         if f.get_name().is_empty() {
-            f.set_name(model::free_name(&o.secrets, name).into());
+            f.set_name(model::free_name(&o.secrets, service.name).into());
         }
-        f.set_address(address.into());
-        f.set_how(if header.is_some() { 1 } else { 0 });
-        f.set_how_name(header.unwrap_or("").into());
+        f.set_address(service.address.into());
+        f.set_how(if service.header.is_some() { 1 } else { 0 });
+        f.set_how_name(service.header.unwrap_or("").into());
+        let fixed = service
+            .fixed
+            .map(|(n, v)| format!("{n}: {v}"))
+            .unwrap_or_default();
+        f.set_advanced(!fixed.is_empty() || service.form);
+        f.set_headers(fixed.into());
+        f.set_form_data(service.form);
         f.set_prefix("".into());
     }
 
     fn open_role(&mut self, id: &str, from: &str) {
         let Some(ui) = self.ui() else { return };
         let Some(o) = self.open_vault() else { return };
-        let Some(role) = o.roles.iter().find(|r| line(&r.id) == id || r.id == id).cloned() else {
+        let Some(role) = o
+            .roles
+            .iter()
+            .find(|r| line(&r.id) == id || r.id == id)
+            .cloned()
+        else {
             return;
         };
         let (project, terminal) = (role.project, role.terminal);
@@ -1005,7 +1160,8 @@ impl App {
     fn draw_grants(&mut self, project: &str) {
         let Some(o) = &self.overview else { return };
         let secrets = model::grantable(&o.secrets, project);
-        self.grants.retain(|name, _| secrets.iter().any(|s| s.name == *name));
+        self.grants
+            .retain(|name, _| secrets.iter().any(|s| s.name == *name));
         let rows: Vec<GrantRow> = secrets
             .iter()
             .map(|s| {
@@ -1029,7 +1185,9 @@ impl App {
     }
 
     pub fn set_grant(&mut self, row: i32, write: bool, level: i32) {
-        let Some(mut row_data) = usize::try_from(row).ok().and_then(|i| self.grant_rows.row_data(i))
+        let Some(mut row_data) = usize::try_from(row)
+            .ok()
+            .and_then(|i| self.grant_rows.row_data(i))
         else {
             return;
         };
@@ -1050,8 +1208,11 @@ impl App {
             return;
         };
         for i in 0..self.grant_rows.row_count() {
-            let Some(mut row) = self.grant_rows.row_data(i) else { continue };
-            self.grants.insert(row.name.to_string(), Grant { read, write });
+            let Some(mut row) = self.grant_rows.row_data(i) else {
+                continue;
+            };
+            self.grants
+                .insert(row.name.to_string(), Grant { read, write });
             (row.read, row.write) = (read.index(), write.index());
             self.grant_rows.set_row_data(i, row);
         }
@@ -1090,7 +1251,11 @@ impl App {
 
     fn open_connect(&mut self, id: &str, mut token: String, warning: &str) {
         let Some(ui) = self.ui() else { return };
-        let url = self.overview.as_ref().map(|o| o.url.clone()).unwrap_or_default();
+        let url = self
+            .overview
+            .as_ref()
+            .map(|o| o.url.clone())
+            .unwrap_or_default();
         self.ways = model::connect_ways(&url, &token);
         token.zeroize();
         let f = ui.global::<ConnectForm>();
@@ -1105,13 +1270,20 @@ impl App {
     pub fn picked_agent(&mut self) {
         let Some(ui) = self.ui() else { return };
         let f = ui.global::<ConnectForm>();
-        let Some(way) = usize::try_from(f.get_agent()).ok().and_then(|i| self.ways.get(i)) else {
+        let Some(way) = usize::try_from(f.get_agent())
+            .ok()
+            .and_then(|i| self.ways.get(i))
+        else {
             return;
         };
         f.set_hint(way.hint.into());
         f.set_code(way.code.as_str().into());
-        f.set_ignore_file(way.ignore_file());
+        f.set_ignore_file(way.ignore_file);
+        let (file, env_line) = way.env.as_ref().map_or(("", ""), |(f, l)| (f, l.as_str()));
+        f.set_env_file(file.into());
+        f.set_env_line(env_line.into());
         f.set_copied(false);
+        f.set_line_copied(false);
     }
 
     /// The main button of the panel.
@@ -1125,7 +1297,7 @@ impl App {
         let command = match kind.as_str() {
             "secret" => {
                 let f = ui.global::<SecretForm>();
-                let (entry, value) = model::secret_entry(model::SecretInput {
+                let input = model::SecretInput {
                     name: f.get_name().into(),
                     project: f.get_project().into(),
                     value: Hidden::new(f.get_value().as_str().to_owned()),
@@ -1136,7 +1308,13 @@ impl App {
                     how: f.get_how(),
                     how_name: f.get_how_name().into(),
                     prefix: f.get_prefix().into(),
-                });
+                    headers: f.get_headers().into(),
+                    form: f.get_form_data(),
+                };
+                let (entry, value) = match model::secret_entry(input) {
+                    Ok(made) => made,
+                    Err(why) => return state.set_panel_error(why.into()),
+                };
                 Command::SaveSecret {
                     entry,
                     value,
@@ -1151,15 +1329,16 @@ impl App {
             "token" => {
                 let id = self.target.clone();
                 let seq = self.begin();
-                return self.call(Command::NewRoleToken { id: id.clone() }, move |app, said| {
-                    match said {
+                return self.call(
+                    Command::NewRoleToken { id: id.clone() },
+                    move |app, said| match said {
                         Ok(Value::String(token)) if seq == app.panel_seq => {
                             app.refresh();
                             app.open_connect(&id, token, "");
                         }
                         said => app.saved(seq, said),
-                    }
-                });
+                    },
+                );
             }
             _ => return,
         };
@@ -1216,7 +1395,10 @@ impl App {
                 }
                 // The token is shown only once, so it must appear whatever
                 // happens here.
-                let off = Command::SetRoleTerminal { id: id.clone(), on: false };
+                let off = Command::SetRoleTerminal {
+                    id: id.clone(),
+                    on: false,
+                };
                 let held = Hidden::new(std::mem::take(&mut token));
                 app.call(off, move |app, said| {
                     let warning = said
@@ -1241,8 +1423,12 @@ impl App {
         let Some(ui) = self.ui() else { return };
         let state = ui.global::<Ui>();
         let command = match state.get_panel().as_str() {
-            "secret" => Command::DeleteSecret { name: self.target.clone() },
-            "role" => Command::DeleteRole { id: self.target.clone() },
+            "secret" => Command::DeleteSecret {
+                name: self.target.clone(),
+            },
+            "role" => Command::DeleteRole {
+                id: self.target.clone(),
+            },
             _ => return,
         };
         // What was opened is gone then.
