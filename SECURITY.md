@@ -18,7 +18,7 @@ In scope: anything that breaks the invariants in [AGENTS.md](AGENTS.md), [CLAUDE
 - a secret value, vault password, role token, or request payload reaching an agent, logs, audit DB, error message, or tool description;
 - an action running while the vault is locked, paused, or without its required approval;
 - a bypass of `Host` / `Origin` checks, role-token auth, allow-lists, or approval-window scoping (read vs change, session, preset revision);
-- the core (`agentkeys`) or native popup (`agentkeys-ask`) loading a web view library, or WebView2/WebKit debug environment variables leaking into `agentkeys-window`;
+- a program of the app loading a web view library;
 - cross-process channel issues between `agentkeys`, `agentkeys-window`, and `agentkeys-ask` (`app/src/channel.rs`);
 - `agentkeys-cli` accepting passwords on argv or piped stdin, or racing with a running desktop instance on `agentkeys.lock`;
 - tampering with or deleting audit log entries through `agentkeys` or `mcp-warden`.

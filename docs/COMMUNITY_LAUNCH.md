@@ -44,7 +44,7 @@ Some engineering details that might be interesting:
 - **Honest limits:** builds are unsigned right now (SHA-256 + GitHub build provenance attestations included), only JSON HTTP APIs are supported today, and agents running as the same OS user could read their own role token (use `always_ask` or turn off terminal answers per role for sensitive keys).
 
 Repo: https://github.com/RitoGamingPLZ/agentkeys
-Feedback, security reviews, and PRs (especially migrating the remaining Tauri main window to Slint) are very welcome!
+Feedback, security reviews, and PRs are very welcome!
 
 ---
 

@@ -13,7 +13,7 @@ Guide for AI coding agents working in `RitoGamingPLZ/agentkeys`.
 | `core/`, `src/` | Forked `mcp-warden` core and CLI. Keep changes minimal so upstream security fixes merge cleanly. | Apache-2.0 |
 | `broker/` | Shared `agentkeys-broker` library: vault (Argon2id + ChaCha20-Poly1305), roles, grants, approvals, terminal elicitation, loopback MCP server, OS keychain adapter. | Apache-2.0 |
 | `cli/` | Headless `agentkeys-cli` binary sharing `agentkeys-broker`. | Apache-2.0 |
-| `app/` | Separate Cargo workspace with three binaries communicating over stdin/stdout pipes (`app/src/channel.rs`): `agentkeys` (core, no web view), `agentkeys-window` (Tauri main window, plain HTML/CSS/JS in `app/ui/`), `agentkeys-ask` (Slint software-rendered popup in `app/src/ask/` and `app/ask-ui/`). | GPL-3.0-only |
+| `app/` | Separate Cargo workspace with three binaries communicating over stdin/stdout pipes (`app/src/channel.rs`): `agentkeys` (core, no web view), `agentkeys-window` (main window, `app/src/window/`), `agentkeys-ask` (popup, `app/src/ask/`). Both are Slint software-rendered (`app/slint/`, shared code in `app/src/shared/`). | GPL-3.0-only |
 | `skills/agentkeys/`, `plugins/agentkeys/` | Reusable AI agent skill and Claude Code plugin. | Apache-2.0 |
 | `packaging/agentkeys/` | Smoke tests, battle tests, linkage check, licence bundle, release-notes generator, Homebrew/Scoop/winget rendering. | Apache-2.0 |
 
@@ -35,7 +35,6 @@ Run everything at once with:
 
 ```sh
 sh scripts/check.sh            # Rust fmt, clippy, tests, cargo-deny, shellcheck, install tests, JSON/cask checks
-sh scripts/check.sh --ui       # Also run headless Chromium UI checks (29 checks)
 sh scripts/check.sh --smoke    # Also build release app and run linked.py, smoke.py, battle.py
 ```
 
@@ -51,8 +50,7 @@ cargo clippy --locked --manifest-path app/Cargo.toml --all-targets -- -D warning
 cargo test --locked --manifest-path app/Cargo.toml
 cargo deny check
 cargo-deny --manifest-path app/Cargo.toml --config deny.toml check
-NO_SHOTS=1 node app/ui-dev/check.js
-python3 app/ask-ui/dev/fakecore.py check app/target/release/agentkeys-ask
+python3 app/slint/dev/fakecore.py check app/target/release/agentkeys-ask
 ```
 
 ## Style and commit conventions

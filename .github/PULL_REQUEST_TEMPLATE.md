@@ -13,5 +13,5 @@ Describe what changed and why in 1-3 short bullets.
 Paste the commands you ran and their results:
 
 - [ ] `sh scripts/check.sh` (or relevant subset)
-- [ ] UI changes checked with `node app/ui-dev/check.js` (if applicable)
-- [ ] Popup changes checked with `app/ask-ui/dev/fakecore.py check` (if applicable)
+- [ ] Main window changes looked at with `app/slint/dev/fakemain.py shots` (if applicable)
+- [ ] Popup changes checked with `app/slint/dev/fakecore.py check` (if applicable)
