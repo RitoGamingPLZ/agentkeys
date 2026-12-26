@@ -1,0 +1,28 @@
+name: retry-release
+# The failed jobs of a release run are run once more, for an outage of
+# GitHub or of a download. A real mistake fails again and stays red.
+on:
+  workflow_run:
+    workflows: [app-release]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: write # to run the jobs again
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      # Most outages are over after a few minutes.
+      - run: sleep 300
+      - run: gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
