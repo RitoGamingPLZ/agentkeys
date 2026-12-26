@@ -36,6 +36,8 @@ pub struct App {
     ui: slint::Weak<Main>,
     backend: Backend,
     pub now: Box<dyn Fn() -> Instant>,
+    /// The time of day, for the countdowns and the lock time.
+    pub wall: Box<dyn Fn() -> chrono::DateTime<Utc>>,
     overview: Option<Overview>,
     events: Vec<model::Event>,
     /// Counts the lists asked for: only the newest reply counts.
@@ -159,6 +161,7 @@ impl App {
             ui: ui.as_weak(),
             backend,
             now: Box::new(Instant::now),
+            wall: Box::new(Utc::now),
             overview: None,
             events: Vec::new(),
             asked: 0,
@@ -257,7 +260,7 @@ impl App {
     /// Ask again when the vault locks itself.
     fn expire_at(&mut self, until: Option<chrono::DateTime<Utc>>) {
         self.expiry.stop();
-        let Some(left) = until.and_then(|t| (t - Utc::now()).to_std().ok()) else {
+        let Some(left) = until.and_then(|t| (t - (self.wall)()).to_std().ok()) else {
             return;
         };
         self.expiry.start(
@@ -277,7 +280,7 @@ impl App {
             .overview
             .as_ref()
             .and_then(|o| o.unlocked_until)
-            .is_some_and(|t| t <= Utc::now());
+            .is_some_and(|t| t <= (self.wall)());
         if passed {
             self.refresh();
         }
@@ -359,7 +362,7 @@ impl App {
             state,
             get_until,
             set_until,
-            SharedString::from(model::until_text(o.unlocked_until))
+            SharedString::from(model::until_text(o.unlocked_until, (self.wall)()))
         );
         put!(self, state, get_paused, set_paused, o.paused);
         put!(
@@ -623,7 +626,7 @@ impl App {
                             .map(|s| text::scope_line(s, *window_scope, secret))
                             .unwrap_or_default()
                             .into(),
-                        countdown: text::countdown(*expires_at, Utc::now()).into(),
+                        countdown: text::countdown(*expires_at, (self.wall)()).into(),
                         in_terminal: *in_terminal,
                         seen: state.gate.seen(),
                         allow: !state.sent && state.gate.may_allow(now),
@@ -680,7 +683,7 @@ impl App {
                 _ => None,
             });
             if let Some(expires) = expires {
-                let text = SharedString::from(text::countdown(expires, Utc::now()));
+                let text = SharedString::from(text::countdown(expires, (self.wall)()));
                 if n.countdown != text {
                     n.countdown = text;
                     self.notices.set_row_data(i, n);

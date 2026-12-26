@@ -446,9 +446,9 @@ where
     }
 }
 
-pub fn until_text(unlocked_until: Option<DateTime<Utc>>) -> String {
+pub fn until_text(unlocked_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     unlocked_until.map_or(String::new(), |t| {
-        format!("Unlocked until {}", when(t, Local::now()))
+        format!("Unlocked until {}", when(t, now.with_timezone(&Local)))
     })
 }
 

@@ -6,7 +6,7 @@
 use crate::app::{APP, App, Then, with};
 use crate::{Focus, Main, Ui, wire};
 use agentkeys_channel::{Answer, Command};
-use chrono::{Duration as Time, Utc};
+use chrono::{DateTime, Duration as Time, SecondsFormat, Utc};
 use i_slint_backend_testing::{ElementHandle, ElementQuery};
 use serde_json::{Value, json};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
@@ -21,6 +21,8 @@ const PASSWORD: &str = "correct horse battery";
 /* ---- the made-up core ---- */
 
 struct Core {
+    /// When it was unlocked. It stays the same, as in the real core.
+    began: DateTime<Utc>,
     vault: &'static str,
     password: String,
     unlock_minutes: u32,
@@ -51,6 +53,7 @@ impl Core {
             _ => "unlocked",
         };
         let mut core = Core {
+            began: Utc::now(),
             vault,
             password: PASSWORD.into(),
             unlock_minutes: 1440,
@@ -188,7 +191,7 @@ impl Core {
             "paused": self.paused, "changed_outside": self.outside, "autostart": self.autostart,
             "url": "http://127.0.0.1:47321/mcp", "folder": "/home/you/agentkeys", "version": "0.2.0",
             "vault": self.vault,
-            "unlocked_until": unlocked.then(|| later(i64::from(self.unlock_minutes) * 60).split('.').next().unwrap().to_string() + "Z"),
+            "unlocked_until": unlocked.then(|| (self.began + Time::minutes(self.unlock_minutes.into())).to_rfc3339_opts(SecondsFormat::Secs, true)),
             "unlock_minutes": self.unlock_minutes,
             "secrets": if unlocked { &self.secrets[..] } else { &none },
             "roles": if unlocked { &self.roles[..] } else { &none },
@@ -353,6 +356,9 @@ fn start(core: Core) -> Window {
     let ahead: Rc<Cell<Duration>> = Rc::default();
     let (clock, began) = (ahead.clone(), Instant::now());
     app.now = Box::new(move || began + clock.get());
+    // Both clocks move only with `delay`, however slow the computer is.
+    let (clock, began) = (ahead.clone(), core.began);
+    app.wall = Box::new(move || began + clock.get());
     APP.set(Some(app));
     ui.window().set_size(LogicalSize::new(980.0, 680.0));
     ui.show().unwrap();
@@ -950,12 +956,21 @@ fn a_port_warning_leads_to_new_tokens_and_can_be_dismissed() {
 }
 
 #[test]
+fn the_countdown_goes_on() {
+    let mut core = Core::new("filled");
+    core.ask("call");
+    let w = start(core);
+    assert!(w.text().contains("Denied in 120 s"));
+    w.delay();
+    assert!(w.text().contains("Denied in 119 s"));
+}
+
+#[test]
 fn nothing_is_drawn_again_when_nothing_changed() {
     let mut core = Core::new("filled");
     core.port = true;
     core.ask("cut");
     core.ask("access");
-    // The same time each time it is asked for.
     let w = start(core);
     w.delay();
     for tab in ["Secrets", "Roles", "Activity", "Settings"] {
