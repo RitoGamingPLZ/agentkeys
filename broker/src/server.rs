@@ -9,9 +9,9 @@ use crate::book::MAX_ANSWER_BYTES;
 use crate::broker::{Broker, RolePresets};
 use crate::vault::VaultState;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, HttpBody};
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use mcp_warden::executor::ActionExecutor;
@@ -33,7 +33,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 pub const DEFAULT_PORT: u16 = 47321;
@@ -44,6 +44,10 @@ const SESSION_IDLE: Duration = Duration::from_secs(12 * 60 * 60);
 /// What a session of a gone token still has to send.
 const LAST_ANSWERS: Duration = Duration::from_secs(1);
 
+/// How much of a refused request is still read, and for how long.
+const REFUSED_BYTES: usize = 64 * 1024;
+const REFUSED_WAIT: Duration = Duration::from_millis(500);
+
 /// The most sessions of one role. Opening one more ends the one idle longest.
 const MAX_SESSIONS: usize = 20;
 
@@ -52,11 +56,19 @@ const MAX_SESSIONS: usize = 20;
 /// a secret's value into the conversation.
 type Mcp = StreamableHttpService<WardenServer, LocalSessionManager>;
 
+/// What `POST /show` does: open the app's main window.
+pub type Show = Arc<dyn Fn() + Send + Sync>;
+
+/// How often `/show` does it at most.
+const SHOW_EVERY: Duration = Duration::from_secs(1);
+
 struct Gate {
     broker: Arc<Broker>,
     port: u16,
     /// By role id.
     services: Mutex<HashMap<String, Arc<Service>>>,
+    show: Option<Show>,
+    shown: Mutex<Option<Instant>>,
 }
 
 /// The MCP server of one role and token, and its open sessions.
@@ -129,6 +141,26 @@ pub async fn bind(broker: &Broker, port: u16) -> std::io::Result<tokio::net::Tcp
 
 /// Serve on `listener`, which must be bound to a loopback address.
 pub async fn serve(broker: Arc<Broker>, listener: tokio::net::TcpListener) -> std::io::Result<()> {
+    run(broker, listener, None).await
+}
+
+/// [`serve`], and answer `POST /show` by calling `show`: how a second start
+/// of the app asks the first for its window. It takes no token and no body
+/// and says nothing, so any program on this computer can open the window and
+/// do nothing else.
+pub async fn serve_with_show(
+    broker: Arc<Broker>,
+    listener: tokio::net::TcpListener,
+    show: Show,
+) -> std::io::Result<()> {
+    run(broker, listener, Some(show)).await
+}
+
+async fn run(
+    broker: Arc<Broker>,
+    listener: tokio::net::TcpListener,
+    show: Option<Show>,
+) -> std::io::Result<()> {
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
         return Err(std::io::Error::other(
@@ -140,6 +172,8 @@ pub async fn serve(broker: Arc<Broker>, listener: tokio::net::TcpListener) -> st
         broker,
         port: addr.port(),
         services: Mutex::default(),
+        show,
+        shown: Mutex::default(),
     });
     let app = Router::new().fallback(handle).with_state(gate.clone());
     // Small answers are sent at once, not held back for more.
@@ -183,7 +217,10 @@ async fn end_old_sessions(gate: &Gate, mut changed: watch::Receiver<u64>) {
 async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
     let service = match admit(&gate, &request) {
         Ok(service) => service,
-        Err(refused) => return refused,
+        Err(refused) => {
+            read_rest(request).await;
+            return refused;
+        }
     };
     let session = |headers: &axum::http::HeaderMap| {
         let id = headers.get("mcp-session-id")?.to_str().ok()?;
@@ -202,6 +239,14 @@ async fn handle(State(gate): State<Arc<Gate>>, request: Request) -> Response {
     response
 }
 
+/// Read what is left of a refused request, if it is short and comes at once.
+/// Closing a connection with unread data resets it, and the caller may then
+/// never see why it was refused (seen on Windows).
+async fn read_rest(request: Request) {
+    let rest = axum::body::to_bytes(request.into_body(), REFUSED_BYTES);
+    let _ = tokio::time::timeout(REFUSED_WAIT, rest).await;
+}
+
 /// The MCP service of the role `request` is for, or why it is refused.
 #[allow(clippy::result_large_err)]
 fn admit(gate: &Gate, request: &Request) -> std::result::Result<Arc<Service>, Response> {
@@ -218,6 +263,9 @@ fn admit(gate: &Gate, request: &Request) -> std::result::Result<Arc<Service>, Re
     }
     if request.headers().contains_key(header::ORIGIN) {
         return Err(refuse(StatusCode::FORBIDDEN, "web pages may not connect"));
+    }
+    if request.uri().path() == "/show" {
+        return Err(gate.show(request));
     }
     if request.uri().path() != "/mcp" {
         return Err(refuse(StatusCode::NOT_FOUND, "the MCP endpoint is /mcp"));
@@ -240,6 +288,25 @@ fn refuse(status: StatusCode, why: &str) -> Response {
 }
 
 impl Gate {
+    fn show(&self, request: &Request) -> Response {
+        let Some(show) = &self.show else {
+            return refuse(StatusCode::NOT_FOUND, "the MCP endpoint is /mcp");
+        };
+        if request.method() != Method::POST {
+            return refuse(StatusCode::METHOD_NOT_ALLOWED, "use POST");
+        }
+        if request.body().size_hint().exact() != Some(0) {
+            return refuse(StatusCode::BAD_REQUEST, "no body is taken");
+        }
+        let mut shown = self.shown.lock().unwrap();
+        if shown.is_some_and(|t| t.elapsed() < SHOW_EVERY) {
+            return refuse(StatusCode::TOO_MANY_REQUESTS, "asked just now");
+        }
+        *shown = Some(Instant::now());
+        show();
+        StatusCode::NO_CONTENT.into_response()
+    }
+
     fn service(&self, role: String, token_hash: String) -> Arc<Service> {
         let mut services = self.services.lock().unwrap();
         if let Some(service) = services.get(&role)

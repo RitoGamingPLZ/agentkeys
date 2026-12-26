@@ -424,3 +424,26 @@ async fn ended(stream: &mut reqwest::Response) {
     .await
     .expect("the session did not end");
 }
+
+/// A caller that sends its data a moment after its headers still reads why it
+/// was refused, and not only that the connection was reset.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_arrives_also_when_the_data_comes_late() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let w = world().await;
+    let host = w.url.strip_prefix("http://").unwrap();
+    let host = host.strip_suffix("/mcp").unwrap();
+    let mut caller = tokio::net::TcpStream::connect(host).await.unwrap();
+    let head = format!("POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Length: 2000\r\n\r\n");
+    caller.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    for _ in 0..2 {
+        caller.write_all(&[b' '; 1000]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut answer = [0; 512];
+    let n = caller.read(&mut answer).await.unwrap();
+    let answer = String::from_utf8_lossy(&answer[..n]);
+    assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    assert!(answer.contains("unknown role token"), "{answer}");
+}

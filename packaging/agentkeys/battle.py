@@ -111,19 +111,19 @@ def wrong_callers():
     alive("wrong callers")
 
 
-def flood(seconds=10, threads=32):
+def flood(seconds=10, threads=32, most=8000):
+    """At most `most`: macOS and Windows have 16000 ports for connections."""
     stop_at = time.monotonic() + seconds
     times, wrong = [], []
 
     def work(seed):
         rng = random.Random(seed)
-        while time.monotonic() < stop_at:
+        while time.monotonic() < stop_at and len(times) + len(wrong) < most:
             token = "ak_" + "".join(rng.choices("abcdefABCDEF0123456789", k=43))
             started = time.monotonic()
             try:
                 answer = ask({"Host": HOST, "Authorization": f"Bearer {token}"})
             except OSError as error:
-                # The test may run out of ports or backlog, not the app.
                 answer = type(error).__name__
                 time.sleep(0.05)
             else:
@@ -136,9 +136,10 @@ def flood(seconds=10, threads=32):
         w.start()
     for w in workers:
         w.join()
+    took = time.monotonic() - stop_at + seconds
     times.sort()
     p99 = times[int(len(times) * 0.99)] * 1000
-    print(f"  {len(times)} guessed tokens in {seconds} s, 99% within {p99:.0f} ms, "
+    print(f"  {len(times)} guessed tokens in {took:.1f} s, 99% within {p99:.0f} ms, "
           f"not answered: {len(wrong)} {sorted(set(map(str, wrong)))}")
     check(not any(isinstance(a, int) for a in wrong), "every guessed token gets a 401")
     check(len(wrong) <= len(times) // 100, "at most 1% of a flood is not answered")
