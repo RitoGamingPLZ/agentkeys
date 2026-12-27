@@ -216,9 +216,11 @@ mod unix {
 mod win {
     use super::{Arc, Child, Path, environment, io};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
     use std::ptr::{null, null_mut};
-    use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::Foundation::{
+        HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
     use windows_sys::Win32::System::Threading::{
         CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
         EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, GetProcessId, INFINITE,
@@ -268,13 +270,48 @@ mod win {
         Ok(())
     }
 
+    /// Clone a handle for inheritance by a child process, returning `None` if it
+    /// is null, invalid, or cannot be marked inheritable.
+    ///
+    /// # Safety
+    ///
+    /// If `raw` is neither null nor `INVALID_HANDLE_VALUE`, it must be a valid
+    /// open handle for the duration of this call.
+    pub(super) unsafe fn clone_inheritable(raw: HANDLE) -> Option<OwnedHandle> {
+        // `INVALID_HANDLE_VALUE` is `BorrowedHandle`'s niche value on Windows,
+        // and cloning it duplicates the current-process pseudo-handle.
+        if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        // SAFETY: the caller guarantees `raw` is a live open handle, and null
+        // and `INVALID_HANDLE_VALUE` were filtered out above.
+        let borrowed = unsafe { BorrowedHandle::borrow_raw(raw) };
+        let cloned = borrowed.try_clone_to_owned().ok()?;
+        let cloned_raw = cloned.as_raw_handle();
+        if cloned_raw.is_null() || cloned_raw == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        // SAFETY: `cloned` is an open handle owned by this function.
+        check(unsafe {
+            SetHandleInformation(cloned_raw, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+        })
+        .ok()?;
+        Some(cloned)
+    }
+
     pub(crate) fn spawn(path: &Path) -> io::Result<Child> {
+        // Kept when the core has a valid, inheritable stderr (as when a test
+        // reads what it says). GUI launches start with a null handle.
+        let stderr = io::stderr();
+        // SAFETY: `stderr` stays live for the duration of `clone_inheritable`.
+        let error = unsafe { clone_inheritable(stderr.as_raw_handle()) };
+        spawn_with_stderr(path, error.as_ref())
+    }
+
+    pub(super) fn spawn_with_stderr(path: &Path, error: Option<&OwnedHandle>) -> io::Result<Child> {
         let (child_in, input) = io::pipe()?;
         let (output, child_out) = io::pipe()?;
-        // Kept when the core has one, as when a test reads what it says.
-        let error = io::stderr().as_handle().try_clone_to_owned().ok();
         let mut handles: Vec<HANDLE> = vec![child_in.as_raw_handle(), child_out.as_raw_handle()];
-        handles.extend(error.as_ref().map(AsRawHandle::as_raw_handle));
         for &handle in &handles {
             // SAFETY: our own open handle. Only this thread starts child-pipe
             // processes, so no other window program can get it meanwhile.
@@ -282,6 +319,7 @@ mod win {
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
             })?;
         }
+        handles.extend(error.map(AsRawHandle::as_raw_handle));
 
         let mut size = 0;
         // SAFETY: asks for the size of a list of one attribute.
@@ -315,9 +353,7 @@ mod win {
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.StartupInfo.hStdInput = child_in.as_raw_handle();
         startup.StartupInfo.hStdOutput = child_out.as_raw_handle();
-        startup.StartupInfo.hStdError = error
-            .as_ref()
-            .map_or(null_mut(), AsRawHandle::as_raw_handle);
+        startup.StartupInfo.hStdError = error.map_or(null_mut(), AsRawHandle::as_raw_handle);
         startup.lpAttributeList = list;
 
         // SAFETY: every pointer is to a live buffer, each string ends in 0,
@@ -410,6 +446,35 @@ mod tests {
         assert!(!kept.iter().any(|n| n == "GTK_MODULES"));
         let home = if cfg!(windows) { "TEMP" } else { "HOME" };
         assert!(kept.iter().any(|n| n == home), "{kept:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn null_or_invalid_stderr_is_skipped_and_child_still_spawns() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+
+        // SAFETY: `clone_inheritable` filters out null and `INVALID_HANDLE_VALUE`
+        // before calling `BorrowedHandle::borrow_raw`.
+        unsafe {
+            assert!(win::clone_inheritable(std::ptr::null_mut()).is_none());
+            assert!(win::clone_inheritable(INVALID_HANDLE_VALUE).is_none());
+        }
+        let (_read, write) = io::pipe().unwrap();
+        // SAFETY: `write` is a live open pipe handle for the duration of the call.
+        assert!(unsafe { win::clone_inheritable(write.as_raw_handle()) }.is_some());
+
+        let Child {
+            mut input,
+            mut output,
+            proc,
+        } = win::spawn_with_stderr(Path::new(ECHO), None).unwrap();
+        input.write_all(b"hello\n").unwrap();
+        drop(input);
+        let mut said = String::new();
+        output.read_to_string(&mut said).unwrap();
+        assert_eq!(said.trim_end(), "hello");
+        assert!(proc.wait());
     }
 
     #[cfg(target_os = "linux")]
