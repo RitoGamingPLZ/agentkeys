@@ -106,6 +106,16 @@ fn connect_prints_each_added_client_with_url_and_header_shape() {
 }
 
 #[test]
+fn update_help_describes_the_check_switch() {
+    cli()
+        .args(["update", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--check"))
+        .stdout(predicate::str::contains("newer release"));
+}
+
+#[test]
 fn connect_puts_the_placeholder_in_the_env_line_only() {
     for client in ["continue", "gemini-cli"] {
         cli()

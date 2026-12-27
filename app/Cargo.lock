@@ -207,6 +207,7 @@ dependencies = [
  "keyring-core",
  "mcp-warden",
  "mcp-warden-core",
+ "reqwest",
  "rmcp",
  "serde",
  "serde_json",

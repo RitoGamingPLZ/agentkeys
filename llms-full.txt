@@ -75,4 +75,5 @@ Claude Code plugin:
 - Agents running as the same OS user can read their own role token and could answer terminal elicitation prompts for that role; use `always_ask` or disable terminal answers per role for sensitive keys.
 - Vault encryption protects stored entries at rest in the OS credential store, not process memory while unlocked.
 - Builds are currently unsigned (checksums and GitHub build provenance attestations are provided).
-- Current scope is JSON HTTP APIs (`proxy_http`); form-encoded bodies, custom static headers, and migrating `agentkeys-window` to Slint are tracked as open issues.
+- Current scope is HTTP APIs (`proxy_http`) with JSON or form-encoded bodies and optional static non-secret headers; CLI tools (`git push`, `gh`) and `.env` files are out of scope.
+- Release update checks are opt-out (Settings toggle or `AGENTKEYS_NO_UPDATE_CHECK=1`), query only GitHub Releases for `RitoGamingPLZ/agentkeys`, verify `SHA256SUMS`, ask before installing, and lock the vault before applying. `agentkeys-cli update [--check]` covers the headless CLI.

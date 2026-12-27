@@ -3,10 +3,10 @@
 export enum Screen { none, problem, new, locked, reset1, reset2, app }
 export enum Tab { secrets, roles, activity, settings }
 export enum PanelKind { none, secret, role, add-role, token, connect }
-export enum NoticeKind { failure, problem, paused, port, outside, reconnect, call, role, access }
+export enum NoticeKind { failure, problem, paused, port, outside, reconnect, call, role, access, update }
 export enum ToolbarAction { add, refresh, pause, lock }
 export enum OpenKind { secret, role, secret-of-role }
-export enum NoticeAction { once, window, always, deny, done, add, change, accept, dismiss, new-tokens, close-list }
+export enum NoticeAction { once, window, always, deny, done, add, change, accept, dismiss, new-tokens, close-list, install-update, release-notes, dismiss-update }
 
 export struct Notice {
     key: string,

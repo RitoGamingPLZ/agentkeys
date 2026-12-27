@@ -321,3 +321,33 @@ async fn a_form_switch_or_header_edited_in_the_file_gets_no_value() {
         assert!(!w.broker.has_value(&github).unwrap(), "{from}");
     }
 }
+
+#[tokio::test]
+async fn update_check_setting_requires_unlock_and_persists() {
+    let mut w = world().await;
+    let file = w.dir.path().join("agentkeys.toml");
+    assert!(w.broker.check_updates());
+    assert!(
+        !std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("no_update_check")
+    );
+
+    w.broker.lock();
+    assert!(w.broker.set_check_updates(false).is_err());
+
+    w.broker.unlock(&password(PASSWORD)).unwrap();
+    w.broker.set_check_updates(false).unwrap();
+    assert!(!w.broker.check_updates());
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("no_update_check = true"), "{saved}");
+
+    restart(&mut w).await;
+    assert!(!w.broker.check_updates());
+
+    w.broker.unlock(&password(PASSWORD)).unwrap();
+    w.broker.set_check_updates(true).unwrap();
+    assert!(w.broker.check_updates());
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(!saved.contains("no_update_check"), "{saved}");
+}

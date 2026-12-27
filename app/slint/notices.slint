@@ -166,6 +166,15 @@ export component Notices inherits VerticalLayout {
                 Button { text: "I made this change, accept it"; name: "accept"; blocked: Ui.panel != PanelKind.none; clicked => { Ui.notice(n.key, NoticeAction.accept); } }
             }
         }
+        if n.kind == NoticeKind.update: Banner {
+            tone: Tone.info;
+            Words { text: n.text; accessible-live-region: polite; }
+            Left {
+                if Ui.update-can-install: Button { text: "Update now"; name: "install-update"; primary: true; enabled: !Ui.update-busy; blocked: Ui.panel != PanelKind.none; clicked => { Ui.notice(n.key, NoticeAction.install-update); } }
+                Button { text: "Release notes"; name: "release-notes"; blocked: Ui.panel != PanelKind.none; clicked => { Ui.notice(n.key, NoticeAction.release-notes); } }
+                Button { text: "Dismiss"; name: "dismiss-update"; enabled: !Ui.update-busy; blocked: Ui.panel != PanelKind.none; clicked => { Ui.notice(n.key, NoticeAction.dismiss-update); } }
+            }
+        }
         if n.kind == NoticeKind.reconnect: AgainList { n: n; }
         if n.kind == NoticeKind.call: Question { n: n; room: root.read-room; }
         if n.kind == NoticeKind.role: RoleQuestion { n: n; room: root.read-room; }

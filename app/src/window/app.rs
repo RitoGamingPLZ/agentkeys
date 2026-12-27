@@ -313,6 +313,13 @@ impl App {
         role.set_grants(app.grant_rows.clone().into());
         role.set_also(app.also_rows.clone().into());
         role.set_sessions(app.session_rows.clone().into());
+        // Wired here, next to what they call.
+        state.on_set_check_updates(|on| {
+            with(move |app, _| app.run(Command::SetCheckUpdates { on }));
+        });
+        state.on_check_update(|| with(|app, _| app.run(Command::CheckUpdate {})));
+        state.on_install_update(|| with(|app, _| app.run(Command::InstallUpdate {})));
+        state.on_open_release_notes(|| with(|app, _| app.run(Command::OpenReleaseNotes {})));
         ui.global::<SecretForm>().set_services(strings(
             std::iter::once("Something else")
                 .chain(SERVICES.iter().map(|s| s.label))
@@ -538,6 +545,7 @@ impl App {
             set_version,
             SharedString::from(version)
         );
+        self.draw_update(&o.update, &state);
         let focused = ui.global::<Focus>().get_has();
         self.draw_list();
         self.draw_notices();
@@ -551,6 +559,45 @@ impl App {
         {
             ui.global::<Focus>().set_want(focused);
         }
+    }
+
+    fn draw_update(&mut self, update: &model::UpdateView, state: &Ui<'_>) {
+        put!(
+            self,
+            state,
+            get_check_updates,
+            set_check_updates,
+            update.check_enabled
+        );
+        put!(
+            self,
+            state,
+            get_update_status,
+            set_update_status,
+            SharedString::from(update.status_line())
+        );
+        put!(self, state, get_update_busy, set_update_busy, update.busy());
+        put!(
+            self,
+            state,
+            get_update_available,
+            set_update_available,
+            update.available()
+        );
+        put!(
+            self,
+            state,
+            get_update_can_install,
+            set_update_can_install,
+            update.can_install
+        );
+        put!(
+            self,
+            state,
+            get_update_hint,
+            set_update_hint,
+            SharedString::from(line(update.hint.as_deref().unwrap_or("")))
+        );
     }
 
     /// The list of the tab on screen.
@@ -792,6 +839,9 @@ impl App {
         }
         if o.changed_outside {
             out.push(banner(NoticeKind::Outside, "outside", ""));
+        }
+        if let Some(text) = o.update.banner() {
+            out.push(banner(NoticeKind::Update, "update", &text));
         }
         let again: Vec<Again> = self
             .reconnect
@@ -1038,6 +1088,14 @@ impl App {
                 });
             }
             NoticeAction::Dismiss => self.run(Command::DismissPortWarning {}),
+            NoticeAction::InstallUpdate => self.run(Command::InstallUpdate {}),
+            NoticeAction::ReleaseNotes => self.run(Command::OpenReleaseNotes {}),
+            NoticeAction::DismissUpdate => {
+                let latest = self.overview.as_ref().and_then(|o| o.update.latest.clone());
+                if let Some(version) = latest {
+                    self.run(Command::DismissUpdate { version });
+                }
+            }
             NoticeAction::NewTokens => self.show_tab(Tab::Roles),
             NoticeAction::CloseList => {
                 self.reconnect.clear();

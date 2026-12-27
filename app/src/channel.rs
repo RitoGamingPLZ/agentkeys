@@ -331,6 +331,11 @@ commands! {
     DismissPortWarning "dismiss_port_warning" {}
     SetSessionRoles "set_session_roles" { id: u64, roles: Vec<String> }
     SetRoleAlso "set_role_also" { id: String, also: Vec<String> }
+    SetCheckUpdates "set_check_updates" { on: bool }
+    CheckUpdate "check_update" {}
+    InstallUpdate "install_update" {}
+    DismissUpdate "dismiss_update" { version: String }
+    OpenReleaseNotes "open_release_notes" {}
 }
 
 /// Never the arguments: they can hold a password.
@@ -825,6 +830,24 @@ mod tests {
                 parse_request(Program::Ask, line.as_bytes()).is_ok(),
                 "{line}"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_main_window_may_ask_about_updates() {
+        for line in [
+            r#"{"id":1,"cmd":"set_check_updates","args":{"on":true}}"#,
+            r#"{"id":1,"cmd":"check_update"}"#,
+            r#"{"id":1,"cmd":"install_update"}"#,
+            r#"{"id":1,"cmd":"dismiss_update","args":{"version":"1.2.3"}}"#,
+            r#"{"id":1,"cmd":"open_release_notes"}"#,
+        ] {
+            assert!(
+                parse_request(Program::Window, line.as_bytes()).is_ok(),
+                "{line}"
+            );
+            let no = refused(Program::Ask, line);
+            assert_eq!(no.why, "this window may not do that", "{line}");
         }
     }
 

@@ -329,6 +329,16 @@ impl Broker {
             .unwrap_or(DEFAULT_UNLOCK_MINUTES)
     }
 
+    /// Whether to look for new releases in the background.
+    ///
+    /// # Panics
+    ///
+    /// If a thread panicked while it held a lock of the broker.
+    #[must_use]
+    pub fn check_updates(&self) -> bool {
+        !self.book.read().expect(POISONED).no_update_check
+    }
+
     fn unlock_time(&self) -> Duration {
         Duration::from_secs(u64::from(self.unlock_minutes()) * 60)
     }
@@ -856,6 +866,18 @@ impl Broker {
         })?;
         self.vault.set_lifetime(self.unlock_time());
         self.expire();
+        self.notify();
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// agentkeys is locked, or the settings cannot be saved.
+    pub fn set_check_updates(&self, on: bool) -> Result<()> {
+        self.change(|book| {
+            book.no_update_check = !on;
+            Ok(None)
+        })?;
         self.notify();
         Ok(())
     }

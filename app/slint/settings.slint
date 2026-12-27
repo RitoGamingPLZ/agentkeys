@@ -1,6 +1,6 @@
 import { CheckBox } from "std-widgets.slint";
 import { Look, Icons, Button, Words, Small } from "theme.slint";
-import { Card, Labelled, Field, Page, Choice, Left } from "widgets.slint";
+import { Card, Labelled, Field, Page, Choice, Left, Tick } from "widgets.slint";
 import { Ui } from "state.slint";
 import { PanelKind, ToolbarAction } from "types.slint";
 
@@ -81,6 +81,26 @@ export component Settings inherits Page {
             }
         }
         Small { text: "Agents can use your secrets only while agentkeys runs. Closing the window keeps it running in the tray."; }
+    }
+    Section {
+        title: "Updates";
+        Left {
+            Tick {
+                text: "Check for updates automatically";
+                name: "check-updates";
+                checked: Ui.check-updates;
+                enabled: !root.blocked;
+                toggled(on) => { Ui.set-check-updates(on); }
+            }
+        }
+        Words { text: Ui.update-status; accessible-live-region: polite; }
+        if Ui.update-hint != "": Words { text: Ui.update-hint; }
+        Left {
+            Button { text: "Check now"; enabled: !Ui.update-busy; blocked: root.blocked; clicked => { Ui.check-update(); } }
+            if Ui.update-available && Ui.update-can-install: Button { text: "Update now"; primary: true; enabled: !Ui.update-busy; blocked: root.blocked; clicked => { Ui.install-update(); } }
+            if Ui.update-available: Button { text: "Release notes"; blocked: root.blocked; clicked => { Ui.open-release-notes(); } }
+        }
+        Small { text: "Checks only GitHub Releases and verifies each download's SHA-256 checksum. It asks before updating, and locks the vault before applying an update."; }
     }
     Section {
         title: "Where things are";
