@@ -12,6 +12,7 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -497,11 +498,13 @@ struct WorkDir {
 
 impl WorkDir {
     fn create() -> Result<Self, String> {
+        static NEXT_WORK: AtomicU64 = AtomicU64::new(0);
+        let seq = NEXT_WORK.fetch_add(1, Ordering::Relaxed);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         let path = std::env::temp_dir().join(format!(
-            "agentkeys-update-{}-{}",
+            "agentkeys-update-{}-{}-{seq}",
             std::process::id(),
             now.as_nanos()
         ));
@@ -1024,7 +1027,7 @@ mod tests {
         let download = work.path.join("download");
         fs::write(&appimage, "#!/bin/sh\n").unwrap();
         fs::write(&download, "#!/bin/sh\n: > \"$0.ran\"\n").unwrap();
-        let mut ended = Command::new("/bin/true").spawn().unwrap();
+        let mut ended = Command::new("/bin/sh").args(["-c", ":"]).spawn().unwrap();
         ended.wait().unwrap();
         let kind = InstallKind::LinuxAppImage {
             path: appimage.clone(),
