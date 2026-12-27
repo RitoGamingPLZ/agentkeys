@@ -151,12 +151,40 @@ def measure_idle(command):
         wait_until_port_is_free()
 
 
+def check_detached_windows(command):
+    """Start detached on Windows (no console, NULL std handles) and check the window spawns."""
+    if os.name != "nt":
+        return
+    app = subprocess.Popen(
+        command, creationflags=subprocess.DETACHED_PROCESS, close_fds=True
+    )
+    try:
+        check(wait_for_answer(app) == 401, "detached on Windows, the app serves")
+        check(
+            wait_for(lambda: windows_of(app), 60),
+            "detached on Windows, the app starts its window program",
+        )
+    except BaseException:
+        log_path = os.path.join(
+            os.environ.get("APPDATA", ""), "agentkeys", "agentkeys.log"
+        )
+        if os.path.isfile(log_path):
+            print("--- agentkeys.log ---")
+            with open(log_path, encoding="utf-8", errors="replace") as f:
+                print(f.read()[-4000:])
+        raise
+    finally:
+        stop(app)
+        wait_until_port_is_free()
+
+
 def main():
     command = sys.argv[1:]
     if not command:
         raise SystemExit("usage: smoke.py <app> [args...]")
     check(not port_open(), f"port {PORT} is free before the start")
     measure_idle(command)
+    check_detached_windows(command)
     log = tempfile.TemporaryFile()
     first = second = None
     try:
