@@ -13,6 +13,7 @@ pub mod broker;
 pub mod keychain;
 pub mod log;
 pub mod server;
+pub mod update;
 pub mod vault;
 
 pub use approvals::{Answer, Approvals, Auth, Pending, PendingKind, Scope, Source};

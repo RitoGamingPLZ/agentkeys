@@ -40,6 +40,10 @@ struct Core {
     answered: Vec<(u64, Answer)>,
     next: u64,
     tokens: u32,
+    /// Null: the core says nothing about updates.
+    update: Value,
+    /// The update commands, as they came.
+    update_asked: Vec<String>,
 }
 
 fn later(seconds: i64) -> String {
@@ -72,6 +76,8 @@ impl Core {
             answered: Vec::new(),
             next: 1,
             tokens: 0,
+            update: Value::Null,
+            update_asked: Vec::new(),
         };
         if scene == "new" || scene == "empty" {
             return core;
@@ -196,7 +202,7 @@ impl Core {
         };
         pending.sort_by_key(|q| (rank(q), q["id"].as_u64()));
         let none: [Value; 0] = [];
-        json!({
+        let mut said = json!({
             "ready": !self.broken,
             "problem": self.broken.then_some("The credential store did not answer."),
             "paused": self.paused, "changed_outside": self.outside, "autostart": self.autostart,
@@ -209,7 +215,11 @@ impl Core {
             "pending": pending,
             "port_warning": self.port,
             "sessions": if unlocked { &self.sessions[..] } else { &none },
-        })
+        });
+        if !self.update.is_null() {
+            said["update"] = self.update.clone();
+        }
+        said
     }
 
     fn open(&self) -> Result<(), String> {
@@ -348,6 +358,20 @@ impl Core {
             Command::SetRoleAlso { id, also } => {
                 self.open()?;
                 self.role(&id)?["also"] = json!(also);
+            }
+            Command::SetCheckUpdates { on } => {
+                self.open()?;
+                self.update_asked.push(format!("set_check_updates {on}"));
+                self.update["check_enabled"] = json!(on);
+            }
+            Command::CheckUpdate {} => self.update_asked.push("check_update".into()),
+            Command::InstallUpdate {} => self.update_asked.push("install_update".into()),
+            Command::DismissUpdate { version } => {
+                self.update_asked.push(format!("dismiss_update {version}"));
+                self.update["dismissed"] = json!(true);
+            }
+            Command::OpenReleaseNotes {} => {
+                self.update_asked.push("open_release_notes".into());
             }
             Command::Pending {} | Command::ShowMain { .. } => {}
         }
@@ -1583,4 +1607,114 @@ fn the_question_box_has_a_name_for_a_screen_reader() {
     let w = start(Core::new("filled"));
     w.change(|c| c.ask("tiny"));
     w.find("Question from shop/builder (claude-code 3.1.0)");
+}
+
+fn newer_release(can_install: bool) -> Core {
+    let mut core = Core::new("filled");
+    core.update = json!({
+        "check_enabled": true, "status": "available", "latest": "9.0.0",
+        "notes_url": "https://github.com/RitoGamingPLZ/agentkeys/releases/tag/app-v9.0.0",
+        "can_install": can_install,
+        "hint": (!can_install).then_some("Run: scoop update agentkeys"),
+        "error": null, "dismissed": false,
+    });
+    core
+}
+
+#[test]
+fn a_newer_release_is_said_and_can_be_dismissed() {
+    let w = start(newer_release(true));
+    let said = "agentkeys 9.0.0 is available.";
+    assert!(w.text().contains(said));
+    w.press("Release notes");
+    w.press("Update now");
+    w.press("Dismiss");
+    assert_eq!(
+        w.core.borrow().update_asked,
+        [
+            "open_release_notes",
+            "install_update",
+            "dismiss_update 9.0.0"
+        ]
+    );
+    assert!(!w.text().contains(said));
+    assert!(w.all("Update now").is_empty());
+}
+
+#[test]
+fn a_download_is_said_and_cannot_be_dismissed_and_a_failure_is_said() {
+    let w = start(newer_release(true));
+    w.change(|c| {
+        c.update["status"] = json!("downloading");
+        c.update["dismissed"] = json!(true);
+    });
+    assert!(w.text().contains("Downloading agentkeys 9.0.0..."));
+    assert!(!w.enabled("Update now"));
+    assert!(!w.enabled("Dismiss"));
+    w.change(|c| {
+        c.update["status"] = json!("error");
+        c.update["error"] = json!("the download does not match its checksum");
+        c.update["dismissed"] = json!(false);
+    });
+    assert!(
+        w.text()
+            .contains("Could not update: the download does not match")
+    );
+    assert!(w.enabled("Update now"));
+}
+
+#[test]
+fn the_banner_of_a_managed_copy_says_how_to_update_it() {
+    let w = start(newer_release(false));
+    assert!(
+        w.text()
+            .contains("agentkeys 9.0.0 is available. Run: scoop update agentkeys")
+    );
+    w.change(|c| c.update["hint"] = json!("Run: brew upgrade --cask agentkeys"));
+    assert!(
+        w.text()
+            .contains("agentkeys 9.0.0 is available. Run: brew upgrade --cask agentkeys")
+    );
+    assert!(w.all("Update now").is_empty());
+}
+
+#[test]
+fn settings_check_for_updates_and_name_the_package_manager() {
+    let w = start(newer_release(false));
+    w.press("Dismiss");
+    w.press("Settings");
+    w.ui.window().set_size(LogicalSize::new(980.0, 1800.0));
+    w.settle();
+    assert!(w.text().contains("Run: scoop update agentkeys"));
+    assert!(w.all("Update now").is_empty());
+    w.press("Release notes");
+    w.press("Check now");
+    w.press("Check for updates automatically");
+    w.press("Check for updates automatically");
+    assert_eq!(
+        w.core.borrow().update_asked[1..],
+        [
+            "open_release_notes",
+            "check_update",
+            "set_check_updates false",
+            "set_check_updates true"
+        ]
+    );
+    w.change(|c| c.update["can_install"] = json!(true));
+    w.press("Update now");
+    assert_eq!(
+        w.core.borrow().update_asked.last().map(String::as_str),
+        Some("install_update")
+    );
+}
+
+#[test]
+fn a_core_that_says_nothing_of_updates_shows_no_banner() {
+    let w = start(Core::new("filled"));
+    assert!(w.all("Release notes").is_empty());
+    w.press("Settings");
+    w.ui.window().set_size(LogicalSize::new(980.0, 1800.0));
+    w.settle();
+    assert!(w.text().contains("Not checked since agentkeys started."));
+    assert!(w.all("Update now").is_empty());
 }

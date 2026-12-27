@@ -65,6 +65,18 @@ export global Ui {
     callback set-autostart(bool);
     callback change-password(string, string, string) -> bool;
 
+    // Updates of the app.
+    in property <bool> check-updates;
+    in property <string> update-status;
+    in property <bool> update-busy;
+    in property <bool> update-available;
+    in property <bool> update-can-install;
+    in property <string> update-hint;
+    callback set-check-updates(bool);
+    callback check-update;
+    callback install-update;
+    callback open-release-notes;
+
     // The side panel.
     in-out property <PanelKind> panel;
     in property <string> panel-title;

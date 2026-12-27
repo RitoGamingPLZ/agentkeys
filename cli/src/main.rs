@@ -6,6 +6,7 @@
 mod connect;
 mod prompt;
 mod serve;
+mod update;
 
 use agentkeys_broker::keychain::AppKeychain;
 use agentkeys_broker::{
@@ -96,6 +97,12 @@ enum Commands {
         /// Loopback port to listen on.
         #[arg(long, default_value_t = server::DEFAULT_PORT)]
         port: u16,
+    },
+    /// Update agentkeys-cli to the latest release, checked against its SHA-256.
+    Update {
+        /// Only tell whether there is a newer release.
+        #[arg(long)]
+        check: bool,
     },
 }
 
@@ -280,6 +287,7 @@ fn main() -> Result<()> {
         Commands::Pause => cmd_set_paused(&dir, true),
         Commands::Resume => cmd_set_paused(&dir, false),
         Commands::Serve { port } => cmd_serve(&dir, port),
+        Commands::Update { check } => update::run(check),
     }
 }
 

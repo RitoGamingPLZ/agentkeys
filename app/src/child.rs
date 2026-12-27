@@ -111,7 +111,7 @@ fn environment(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsStrin
 /// The folder of the `AppImage` this program runs from, found from where the
 /// program is, not from the environment.
 #[cfg(target_os = "linux")]
-fn app_dir(exe: &Path) -> Option<&Path> {
+pub(crate) fn app_dir(exe: &Path) -> Option<&Path> {
     let bin = exe.parent()?;
     let dir = bin.parent()?.parent()?;
     (bin.ends_with("usr/bin") && dir.join("AppRun").exists()).then_some(dir)
@@ -276,8 +276,8 @@ mod win {
         let mut handles: Vec<HANDLE> = vec![child_in.as_raw_handle(), child_out.as_raw_handle()];
         handles.extend(error.as_ref().map(AsRawHandle::as_raw_handle));
         for &handle in &handles {
-            // SAFETY: our own open handle. Only this thread starts processes,
-            // so no other child can get it meanwhile.
+            // SAFETY: our own open handle. Only this thread starts child-pipe
+            // processes, so no other window program can get it meanwhile.
             check(unsafe {
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
             })?;

@@ -2,6 +2,7 @@
 //! command returns one. A role's token goes out once, when it is made.
 
 use crate::Core;
+use crate::update::{self, UpdateView};
 use agentkeys_broker::{
     Activity, Answer, Broker, Grant, Pending, PendingKind, SecretEntry, SessionInfo, VaultState,
     server,
@@ -63,9 +64,11 @@ struct Overview {
     /// Another program had the server's port, and the person has not
     /// dismissed that.
     port_warning: bool,
+    update: UpdateView,
 }
 
 /// Do what `from` asked. The channel already checked that it may ask that.
+#[expect(clippy::too_many_lines, reason = "one arm per command")]
 pub(crate) fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Value> {
     let broker = || core.broker();
     match command {
@@ -113,10 +116,7 @@ pub(crate) fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Val
         }
         Command::SetPaused { paused } => out(broker()?.set_paused(paused).map_err(say)?),
         Command::SetAutostart { on } => {
-            let broker = broker()?;
-            if broker.vault_state() != VaultState::Unlocked {
-                return Err("Unlock agentkeys first".into());
-            }
+            let broker = require_unlocked(core)?;
             autostart(core, on)?;
             broker.notify();
             out(())
@@ -171,7 +171,37 @@ pub(crate) fn run(core: &Arc<Core>, from: Program, command: Command) -> Done<Val
         Command::SetRoleAlso { id, also } => {
             out(broker()?.set_role_also(&id, also).map_err(say)?)
         }
+        Command::SetCheckUpdates { on } => out(broker()?.set_check_updates(on).map_err(say)?),
+        Command::CheckUpdate {} => {
+            require_unlocked(core)?;
+            out(update::check_now(core.clone())?)
+        }
+        Command::InstallUpdate {} => {
+            require_unlocked(core)?;
+            out(update::install_now(core.clone())?)
+        }
+        Command::DismissUpdate { version } => {
+            require_unlocked(core)?;
+            core.update
+                .lock()
+                .expect("update lock poisoned")
+                .dismiss(version);
+            core.ui.changed();
+            out(())
+        }
+        Command::OpenReleaseNotes {} => {
+            require_unlocked(core)?;
+            out(update::open_found_notes(core)?)
+        }
     }
+}
+
+fn require_unlocked(core: &Arc<Core>) -> Done<Arc<Broker>> {
+    let broker = core.broker()?;
+    if broker.vault_state() != VaultState::Unlocked {
+        return Err("Unlock agentkeys first".into());
+    }
+    Ok(broker)
 }
 
 fn out(value: impl Serialize) -> Done<Value> {
@@ -247,6 +277,7 @@ fn overview(core: &Arc<Core>) -> Overview {
             .map(|b| b.sessions())
             .unwrap_or_default(),
         port_warning: broker.as_ref().is_some_and(|b| b.port_warning()),
+        update: update::view(core, broker.as_ref().is_none_or(|b| b.check_updates())),
     }
 }
 

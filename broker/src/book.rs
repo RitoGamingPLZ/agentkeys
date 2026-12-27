@@ -25,6 +25,9 @@ pub struct Book {
     /// wants plain values before tables.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock_minutes: Option<u32>,
+    /// Turn off background release update checks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_update_check: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret: Vec<SecretEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

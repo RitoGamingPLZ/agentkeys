@@ -49,11 +49,11 @@ Agents connected to `http://127.0.0.1:47321/mcp` see four tools:
 - **No web view or GTK:** all desktop UI is software-rendered with Slint 1.19. Every release is checked by [packaging/agentkeys/linked.py](packaging/agentkeys/linked.py). On Linux, the idle core uses ~6.4 MB private memory (~6.8 MB PSS) and negligible CPU; the popup and main window run only when needed.
 - **Local-only server:** listens strictly on `127.0.0.1:47321`, requires a per-role bearer token, checks `Host`, and refuses any `Origin` header.
 - **Exclusive coordination:** both `agentkeys` and `agentkeys-cli serve` hold `agentkeys.lock` in the data folder so mutating CLI commands never overwrite `agentkeys.toml` concurrently.
-- **No cloud, no telemetry, no auto-update.**
+- **No cloud, no telemetry.** Release update checks are opt-out (Settings toggle or `AGENTKEYS_NO_UPDATE_CHECK=1`), query only GitHub Releases for this repo, verify SHA-256 checksums, wait for confirmation, and lock the vault before applying.
 
 ## Install desktop app
 
-The builds are **not signed** yet, so Windows and macOS show a warning on first launch (see [app/README.md](app/README.md#first-start-of-an-unsigned-app)). To update, quit `agentkeys` and run the same command again.
+The builds are **not signed** yet, so Windows and macOS show a warning on first launch (see [app/README.md](app/README.md#first-start-of-an-unsigned-app)). On supported desktop installs, `agentkeys` can notify you and apply verified updates after confirmation (or run `agentkeys-cli update [--check]` for the CLI). For Homebrew, Scoop, or `.deb` installs, update with the same tool you used to install.
 
 **macOS (Apple Silicon, M1 or newer), Homebrew**
 

@@ -74,6 +74,7 @@ agentkeys-cli serve
 | `connect <project>/<name> [--client <c>] [--rotate] [--port <p>]` | Print MCP config for `claude-code`, `codex`, `t3-code`, `cursor`, `opencode`, `antigravity`, `windsurf`, `cline`, `kimi`, `vscode`, `zed`, `continue`, `roo-code`, `gemini-cli`, or `json`. |
 | `audit [--last <N>] [--json]` | Unlock and inspect recent decisions (`answered_in`: `app` or `terminal`). Never prints payloads or secrets. |
 | `pause` / `resume` | Stop or resume serving every agent. |
+| `update [--check]` | Check GitHub Releases for a newer `agentkeys-cli`; without `--check`, verify `SHA256SUMS` and replace the binary. |
 | `serve [--port 47321]` | Run the loopback MCP server headless and answer approval prompts in the terminal (`a`, `w`, `d`). Locks on Ctrl+C. |
 
 Use `--dir <PATH>` on any command to target an isolated config folder.
@@ -113,6 +114,10 @@ it, and field names with `[` or `]` are refused.
 An agent can ask with `request_role` for another role of its project. `agentkeys-cli serve` shows the question: type `a` to allow it for that session, `always` to add it to the agent's default role (saved as `also` in the settings), or `d` to deny. A session's extra roles end with the session and when `serve` stops. Such a question is never asked in the agent's terminal.
 
 An agent asks with `request_access` for a secret it does not have. `serve` shows the service, the reason, what it needs and what it suggests (name, address, how the key is sent). It has no form: type `d` to refuse, or stop `serve`, add the secret with `secret add` and grant it with `role grant`. The agent's waiting call ends when `serve` stops.
+
+## Updating
+
+`agentkeys-cli update --check` checks GitHub Releases for `RitoGamingPLZ/agentkeys` and prints whether a newer version exists. Running `agentkeys-cli update` downloads the archive for your platform, verifies its SHA-256 against the release's `SHA256SUMS`, extracts only `agentkeys-cli`, and atomically replaces the current executable (on Windows it renames the running `.exe` aside to `.exe.old` and cleans it on the next update). If you installed through Homebrew or Scoop, prefer your package manager so its recorded version stays current.
 
 ## Locking with the desktop app
 

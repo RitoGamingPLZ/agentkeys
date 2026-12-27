@@ -35,6 +35,85 @@ pub(crate) struct Overview {
     /// The agent sessions that are connected. None while locked.
     #[serde(default)]
     pub(crate) sessions: Vec<Session>,
+    #[serde(default)]
+    pub(crate) update: UpdateView,
+}
+
+/// What is known about a newer release.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(crate) struct UpdateView {
+    pub(crate) check_enabled: bool,
+    /// `idle`, `checking`, `up_to_date`, `available`, `downloading`,
+    /// `installing` or `error`.
+    pub(crate) status: String,
+    pub(crate) latest: Option<String>,
+    pub(crate) can_install: bool,
+    pub(crate) hint: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) dismissed: bool,
+}
+
+impl Default for UpdateView {
+    fn default() -> Self {
+        Self {
+            check_enabled: true,
+            status: "idle".into(),
+            latest: None,
+            can_install: false,
+            hint: None,
+            error: None,
+            dismissed: false,
+        }
+    }
+}
+
+impl UpdateView {
+    /// Downloading or installing.
+    pub(crate) fn applying(&self) -> bool {
+        matches!(self.status.as_str(), "downloading" | "installing")
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.status == "checking" || self.applying()
+    }
+
+    /// A newer release is known and can be looked at.
+    pub(crate) fn available(&self) -> bool {
+        self.latest.is_some() && self.status != "checking"
+    }
+
+    /// The line in Settings.
+    pub(crate) fn status_line(&self) -> String {
+        let version = line(self.latest.as_deref().unwrap_or(""));
+        match self.status.as_str() {
+            "checking" => "Checking for updates...".into(),
+            "up_to_date" => "agentkeys is up to date.".into(),
+            "available" => format!("agentkeys {version} is available."),
+            "downloading" => format!("Downloading agentkeys {version}..."),
+            "installing" => "Installing the update. agentkeys will start again.".into(),
+            "error" => format!(
+                "Could not update: {}",
+                line(self.error.as_deref().unwrap_or("unknown error"))
+            ),
+            _ => "Not checked since agentkeys started.".into(),
+        }
+    }
+
+    /// The text of the banner; `None`: there is none. A failed install stays
+    /// said, as a failed check leaves no version.
+    pub(crate) fn banner(&self) -> Option<String> {
+        let wanted = !self.dismissed
+            && self.latest.is_some()
+            && matches!(self.status.as_str(), "available" | "error");
+        (wanted || self.applying()).then(|| match &self.hint {
+            // Nothing to press here: say what updates this copy.
+            Some(hint) if self.status == "available" && !self.can_install => {
+                format!("{} {}", self.status_line(), line(hint))
+            }
+            _ => self.status_line(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

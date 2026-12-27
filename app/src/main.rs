@@ -9,6 +9,7 @@ mod commands;
 #[path = "shared/mem.rs"]
 mod mem;
 mod tray;
+mod update;
 mod windows;
 
 use agentkeys_broker::keychain::AppKeychain;
@@ -37,6 +38,8 @@ struct Core {
     /// Whether the app starts at login, once it was asked for: the screens
     /// want it on every change.
     autostart: Mutex<Option<bool>>,
+    /// What is known about a newer release.
+    update: Mutex<update::UpdateState>,
     /// The data folder was not there when the app started.
     first_start: bool,
     runtime: tokio::runtime::Handle,
@@ -168,6 +171,7 @@ fn main() {
         opening: Mutex::default(),
         problem: Mutex::default(),
         autostart: Mutex::default(),
+        update: Mutex::default(),
         first_start,
         runtime: runtime.handle().clone(),
         ui,
@@ -219,6 +223,7 @@ fn start(core: &Arc<Core>) {
             core.sync_tray();
             core.runtime.spawn(serve(core.clone(), broker.clone()));
             core.runtime.spawn(broker.clone().watch_expiry());
+            core.runtime.spawn(update::spawn_monitor(core.clone()));
             core.runtime
                 .spawn(windows::follow_questions(core.clone(), broker));
         }

@@ -100,8 +100,13 @@ win for `broker/` and `app/`):
   only, never a value, token, password or what a call sent.
 - The app and the broker build mcp-warden without its default features (`cli`,
   `remote`, `aws`), so that only what agentkeys uses is linked. The app stays
-  small and idle: nothing polls, and only `app/src/windows.rs` tells the
-  windows of a change.
+  small and idle: nothing polls windows, and only `app/src/windows.rs` tells
+  the windows of a change. Release update checks run only on a long timer
+  (120 s initial delay, then every 24 hours, skipped in debug/dev builds or
+  with `AGENTKEYS_NO_UPDATE_CHECK=1`), check only GitHub Releases for
+  `RitoGamingPLZ/agentkeys`, verify SHA-256 checksums, never install without
+  user confirmation, lock the vault before applying an update, and are never
+  exposed through MCP or `agentkeys-ask`.
 - No web view and no GTK in any program of the app.
 - `cargo test --workspace` covers `core/`, `src/` and `broker/`. The app is
   checked with `cargo clippy --manifest-path app/Cargo.toml`.
@@ -207,7 +212,8 @@ abstraction is the product.
    in process memory beyond a single tool call's lifetime. `zeroize` after
    use via the `Secret` newtype.
 9. **No telemetry**. No analytics. No "phone home" check-for-updates. The
-   user updates via package manager.
+   user updates via package manager. (The fork's app differs: see the
+   release-update rule under "This fork: agentkeys".)
 10. **Refuse to start** if any preset references a secret name that does
     not exist in the keychain. Fail loudly, never silently. Load-once-and-
     freeze the config in the MCP server to defeat TOCTOU.
@@ -222,7 +228,8 @@ abstraction is the product.
   services are a separate (closed-source) product.
 - Do **not** add multi-user or team features. Roles for one person's agents
   are the fork's purpose and live in `broker/`, not here.
-- Do **not** auto-update.
+- Do **not** auto-update. (The fork's app installs a release only when the
+  person asks; see the release-update rule under "This fork: agentkeys".)
 - Do **not** depend on Docker, Postgres, Redis, or any external service.
 - Do **not** make the binary larger than ~20 MB.
 - Do **not** add a "store anything" mode. Only secrets that map to presets

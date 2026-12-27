@@ -27,7 +27,7 @@ Guide for AI coding agents working in `RitoGamingPLZ/agentkeys`.
 4. While locked, no secret may be used, approved, viewed, or changed.
 5. Loopback only (`127.0.0.1`), bearer role token required, `Host` checked, any `Origin` refused.
 6. Treat all text from agents as untrusted plain text (never HTML or markup). Never auto-fill a suggested URL from an agent.
-7. Do not add custom cryptography, telemetry, auto-update, cloud sync, or multi-user/team accounts.
+7. Do not add custom cryptography, telemetry, cloud sync, or multi-user/team accounts. Release updates may only check GitHub Releases for `RitoGamingPLZ/agentkeys`, verify SHA-256 checksums, wait for user confirmation before installing, lock the vault before quitting to apply an update, never run via MCP or `agentkeys-ask`, and stay opt-out (`AGENTKEYS_NO_UPDATE_CHECK=1` and Settings toggle).
 
 ## Commands to verify changes
 

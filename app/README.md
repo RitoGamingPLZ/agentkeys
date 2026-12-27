@@ -7,8 +7,11 @@ They never see a key: agentkeys makes the API call for them.
 ## Install
 
 The builds are **not signed** yet, so Windows and macOS warn you (see below).
-There is no auto-update and no telemetry. To update, quit agentkeys and use
-the same tool again (`brew upgrade`, `scoop update agentkeys`, or the script).
+There is no telemetry. `agentkeys` checks GitHub Releases for updates once a
+day (or you can turn checks off in Settings or set
+`AGENTKEYS_NO_UPDATE_CHECK=1`) and asks before installing. For Homebrew or
+Scoop, update with `brew upgrade --cask agentkeys` or
+`scoop update agentkeys`.
 
 **macOS (Apple chips, M1 or newer), Homebrew**
 
@@ -266,6 +269,27 @@ Closing the window leaves only the small background core and its tray icon.
 - An allowed call can still do harm with what the API permits. Give keys the
   least rights the service offers.
 
+## Updates
+
+- In release builds, `agentkeys` checks GitHub Releases for
+  `RitoGamingPLZ/agentkeys` 120 seconds after startup and then every 24 hours.
+  It sends only the app version in the request.
+- When a newer version exists, a banner offers **Update now**, **Release
+  notes**, and **Dismiss**. Nothing downloads or installs until you click
+  **Update now**.
+- Before installing, `agentkeys` verifies the download against the release's
+  `SHA256SUMS`, locks the vault, swaps in the new build (Windows installer,
+  Windows portable zip, macOS `.app`, or Linux AppImage), and restarts.
+- Installs managed by Homebrew, Scoop, or `.deb` packages show the command or
+  download hint instead of replacing files underneath the package manager.
+- Turn automatic checks off in **Settings > Updates** or by setting
+  `AGENTKEYS_NO_UPDATE_CHECK=1`. **Check now** remains available. Turning
+  them off in Settings writes `no_update_check = true` to `agentkeys.toml`,
+  which older versions cannot read.
+- **Limit:** `SHA256SUMS` is fetched from the same GitHub Release as the
+  download, so it detects broken or altered transfers rather than a takeover of
+  the release itself.
+
 ## Limits of this version
 
 - It covers API calls with JSON or form data. `git push`, `gh` and other
@@ -275,7 +299,6 @@ Closing the window leaves only the small background core and its tray icon.
 - Subagents use the main agent's connection, so they also get its extra roles.
 - An API's answer larger than 1 MB is left out whole, and the agent is told to
   ask for less.
-- No auto-update: check the releases page yourself.
 - The builds are unsigned.
 
 ## Build from source
