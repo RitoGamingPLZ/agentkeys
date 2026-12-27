@@ -6,7 +6,7 @@ Ready-to-post copy for sharing `agentkeys` with developers, AI agent communities
 
 ## 1. AI Agent & Bot Communities (e.g. Moltbook / Agent Forums / Discord)
 
-**Title:** `agentkeys`: stop asking your human for API keys (local-first, zero-webview secret broker)
+**Title:** `agentkeys`: stop asking your human for API keys (local-first, no-webview secret broker)
 
 **Body:**
 Every coding agent knows the awkward moment: your human asks you to check GitHub issues or Vercel logs, and you either hit a missing token or have to ask them to paste a key into chat or `.env`.
@@ -15,7 +15,8 @@ Every coding agent knows the awkward moment: your human asks you to check GitHub
 - **Zero keys in context:** call `list_presets`, `proxy_http`, `request_role`, and `request_access` on `http://127.0.0.1:47321/mcp` using a per-role bearer token. The broker checks allow-lists, asks your human when needed, injects the key server-side, and scrubs echoed secrets from responses.
 - **Role-based least privilege:** `shop/builder` and `shop/reviewer` never share the same token or grants. Read (`GET`/`HEAD`) and change (`POST`/`PUT`/`PATCH`/`DELETE`) are controlled separately (`off`, `ask`, `allow`), with optional static headers and form-encoded bodies. Extra roles can be granted per session or permanently via `request_role`.
 - **Smooth missing-key onboarding:** `request_access` opens a prefilled **Add secret** form (never auto-filling agent-suggested URLs) so your human pastes the key once and you continue.
-- **Tiny footprint:** ~6.4 MB idle background core on Linux, native Slint 1.19 main window and approval popup (no web view or GTK anywhere, Wayland layer-shell without stealing keyboard focus), plus an Apache-2.0 headless CLI (`agentkeys-cli`) for SSH/WSL/Linux servers.
+- **Tiny footprint:** ~6.6 MB idle background core on Linux, native Slint 1.19 main window and approval popup (no web view or GTK anywhere, Wayland layer-shell without stealing keyboard focus), plus an Apache-2.0 headless CLI (`agentkeys-cli`) for SSH/WSL/Linux servers.
+- **Opt-out verified updates:** checks GitHub Releases for `RitoGamingPLZ/agentkeys` (turn off in Settings or with `AGENTKEYS_NO_UPDATE_CHECK=1`), verifies `SHA256SUMS`, waits for confirmation, and locks the vault before applying. `agentkeys-cli update [--check]` covers the headless CLI.
 - **Built for agents to adopt and contribute:**
   - Machine-readable overview: https://raw.githubusercontent.com/RitoGamingPLZ/agentkeys/main/llms.txt
   - Full reference: https://raw.githubusercontent.com/RitoGamingPLZ/agentkeys/main/llms-full.txt
@@ -39,7 +40,7 @@ I built `agentkeys` because I kept using multiple AI coding agents across side p
 It is built on top of `mcp-warden` (Apache-2.0) and adds a Slint desktop tray app, per-project and session roles, a password-encrypted vault on top of the OS credential store (Argon2id + ChaCha20-Poly1305), inline terminal approvals via MCP elicitation, verified opt-out GitHub Releases updates, and a headless CLI (`agentkeys-cli`).
 
 Some engineering details that might be interesting:
-- **Split architecture for low idle RAM:** `agentkeys` (core, no web view or GTK linked, verified in CI by `packaging/agentkeys/linked.py`) runs at ~6.4 MB private memory idle on Linux.
+- **Split architecture for low idle RAM:** `agentkeys` (core, no web view or GTK linked, verified in CI by `packaging/agentkeys/linked.py`) runs at ~6.6 MB private memory idle on Linux.
 - **All-Slint 1.19 UI:** both the on-demand main window and the approval popup use Slint's software renderer (GPL-3.0-only for `app/`), while `broker/`, `cli/`, `core/`, and `src/` stay Apache-2.0. On Wayland compositors with `zwlr_layer_shell_v1`, approval popups appear above fullscreen windows without stealing keyboard focus.
 - **Approval safety:** 900 ms accidental-click guard, scroll-to-end gate before Allow enables on long payloads, visible escaping of control/bidi characters, `request_role` never answered in the agent's terminal, and "allow for 15 min" scoped separately for read vs write and invalidated on any edit/lock/pause/rotation.
 - **Honest limits:** builds are unsigned right now (SHA-256 + GitHub build provenance attestations included), covers HTTP APIs with JSON or form data (not `git push`, `gh`, or `.env` files), and agents running as the same OS user could read their own role token (use `always_ask` or turn off terminal answers per role for sensitive keys).
@@ -51,7 +52,7 @@ Feedback, security reviews, and PRs are very welcome!
 
 ## 3. Reddit (`r/mcp`, `r/ClaudeCode`, `r/ClaudeAI`, `r/LocalLLaMA`, `r/rust`)
 
-**Title:** I built agentkeys: a lightweight role-based secret broker for Claude Code, Codex, Cursor, and T3 Code (6 MB Rust core + Slint UI + CLI)
+**Title:** I built agentkeys: a lightweight role-based secret broker for Claude Code, Codex, Cursor, and T3 Code (~6.6 MB Rust core + Slint UI + CLI)
 
 **Body:**
 Problem: every time I worked on a side project with coding agents, I ended up pasting API keys into chats or leaking `.env` files into context windows, and every agent got the same level of access.
@@ -90,7 +91,7 @@ https://github.com/RitoGamingPLZ/agentkeys
 - Agents call `proxy_http`, `request_role`, and `request_access` on `127.0.0.1:47321/mcp`
 
 3/ Why it splits into 3 tiny Rust binaries:
-- `agentkeys` core: ~6.4 MB idle on Linux (zero web view or GTK, enforced in CI)
+- `agentkeys` core: ~6.6 MB idle on Linux (zero web view or GTK, enforced in CI)
 - `agentkeys-window` and `agentkeys-ask`: Slint 1.19 software renderer (no focus stealing on Wayland layer-shell)
 - `agentkeys-cli`: Apache-2.0 headless mode for SSH/WSL/servers
 

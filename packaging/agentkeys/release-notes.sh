@@ -68,8 +68,10 @@ irm https://github.com/$repo/releases/latest/download/install-agentkeys.ps1 | ie
 \$env:AGENTKEYS_CLI=1; irm https://github.com/$repo/releases/latest/download/install-agentkeys.ps1 | iex
 \`\`\`
 
-Already installed: quit agentkeys first, then \`brew upgrade\`,
-\`scoop update agentkeys\`, or run the script again. Your keys, roles and password stay.
+Already installed: click **Update now** in the app (Windows installer/portable,
+macOS \`.app\`, or Linux AppImage), run \`brew upgrade --cask agentkeys\` or
+\`scoop update agentkeys\` for package manager installs, or run
+\`agentkeys-cli update\` for the headless CLI. Your keys, roles and password stay.
 
 ## Files
 

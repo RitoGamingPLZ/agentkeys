@@ -4,6 +4,8 @@ Your coding agents ask you for API keys again and again. With agentkeys you
 enter each key once, decide which agent may use it, and the agents stop asking.
 They never see a key: agentkeys makes the API call for them.
 
+For SSH, WSL, or servers without a desktop, use the headless CLI: **[docs/cli.md](../docs/cli.md)**. Agent setup snippets: **[docs/agent-setup.md](../docs/agent-setup.md)**.
+
 ## Install
 
 The builds are **not signed** yet, so Windows and macOS warn you (see below).
@@ -111,9 +113,10 @@ gh attestation verify agentkeys-linux-x64.deb --repo RitoGamingPLZ/agentkeys
    minutes, or deny. It shows what the agent sends. No answer in two minutes
    means no.
 6. **Give more roles** when a job needs it. The token's role is the default of
-   a session. An agent can ask for another role of the same project, and you
-   see why it asks and what that role may do. Choose *This session only*,
-   *Always* (every session with this role's token gets it) or *Deny*.
+   a session. An agent can ask with `request_role` for another role of the same
+   project, and you see why it asks and what that role may do. Choose *This
+   session only*, *Always* (every session with this role's token gets it) or
+   *Deny*.
 
 A role's panel shows who is connected. There you can also add roles to one
 session (*Connected now*) or to every session (*Also gets*). A session may then
@@ -135,8 +138,10 @@ headers and send bodies as form data:
 | Notion | `Authorization: Bearer` | `Notion-Version: 2026-12-01` |
 | Stripe | `Authorization: Bearer` | form data |
 
-Choosing one of these services fills them in. Header values are not secret:
-they are stored in clear and shown in every question.
+17 known services (GitHub, Anthropic, OpenAI, Stripe, Vercel, Cloudflare,
+Linear, Notion, Supabase, and others) fill in their address and auth settings
+automatically. Header values are not secret: they are stored in clear and shown
+in every question.
 
 ## When an agent needs a new key
 
@@ -169,8 +174,8 @@ have seen to it. **Dismiss** in the question window refuses it.
 ## The password lock
 
 - You unlock agentkeys for 1 hour, 8 hours, 24 hours (the default) or 5 days.
-  The time counts from the unlock. **Lock now** ends it at once. Restarting the
-  app also locks it.
+  The time counts from the unlock. **Lock now** ends it at once. Quitting
+  (**Tray > Quit**), updating, or restarting the app also locks it.
 - While locked, no agent can use any key, also a role that says *Yes*. A call
   opens the unlock window and waits up to two minutes.
 - You type the password only in the app's own window. agentkeys never asks for
@@ -274,12 +279,16 @@ Closing the window leaves only the small background core and its tray icon.
 - In release builds, `agentkeys` checks GitHub Releases for
   `RitoGamingPLZ/agentkeys` 120 seconds after startup and then every 24 hours.
   It sends only the app version in the request.
+- Update settings and actions require an unlocked vault and are never exposed
+  through MCP or `agentkeys-ask`.
 - When a newer version exists, a banner offers **Update now**, **Release
   notes**, and **Dismiss**. Nothing downloads or installs until you click
   **Update now**.
-- Before installing, `agentkeys` verifies the download against the release's
-  `SHA256SUMS`, locks the vault, swaps in the new build (Windows installer,
-  Windows portable zip, macOS `.app`, or Linux AppImage), and restarts.
+- After you click **Update now**, the download and `SHA256SUMS` check run while
+  you keep working. Once verified, `agentkeys` locks the vault (denying any
+  waiting approvals and ending active agent sessions), swaps in the new build
+  (Windows installer, Windows portable zip, macOS `.app`, or Linux AppImage),
+  and restarts locked. Click **Update now** when no agent call is mid-flight.
 - Installs managed by Homebrew, Scoop, or `.deb` packages show the command or
   download hint instead of replacing files underneath the package manager.
 - Turn automatic checks off in **Settings > Updates** or by setting
@@ -303,11 +312,12 @@ Closing the window leaves only the small background core and its tray icon.
 
 ## Build from source
 
-Needs Rust. On Linux also `libfontconfig1-dev`, `libdbus-1-dev`,
-`libxkbcommon-dev` and `pkg-config`, and to run it `libxkbcommon-x11-0`.
+Needs Rust 1.101.0 (see `rust-toolchain.toml`). On Linux also
+`libfontconfig1-dev`, `libdbus-1-dev`, `libxkbcommon-dev` and `pkg-config`, and
+to run it `libxkbcommon-x11-0`.
 
 ```bash
-cargo build --release --manifest-path app/Cargo.toml
+cargo build --locked --release --manifest-path app/Cargo.toml
 ```
 
 The installers are made by [cargo-packager](https://crates.io/crates/cargo-packager)
@@ -324,5 +334,6 @@ Releases, signing and package managers:
 ## Licence
 
 The app in `app/`, and so every agentkeys download, is
-[GPL-3.0-only](LICENSE). The parts it is built on, mcp-warden (`core/`,
-`src/`) and `broker/`, are [Apache-2.0](../LICENSE).
+[GPL-3.0-only](LICENSE). The rest of the repository (`core/`, `src/`,
+`broker/`, `cli/`, `skills/`, `plugins/`, and `packaging/`) is
+[Apache-2.0](../LICENSE).

@@ -63,7 +63,7 @@ agentkeys-cli serve
 | `vault accept-outside-change` | Accept external edits to `agentkeys.toml` and rotate all role tokens. |
 | `vault reset --yes` | Delete all stored key values and clear the password (keeps roles and settings). |
 | `secret list` | Unlock and list secret names, scopes, base URLs, and whether a value is stored. |
-| `secret add <name> --url <https://...> [...]` | Add (or `--update`) a secret. Supports `--send bearer\|header\|basic\|query`, `--path`, `--always-ask`, `--header 'Name: value'` (repeatable) and `--form`. |
+| `secret add <name> --url <https://...> [...]` | Add (or `--update`) a secret. Supports `--send bearer\|header\|basic\|query` (with `--header-name`, `--header-prefix`, `--basic-user`, `--query-name`; see `agentkeys-cli secret add --help`), `--path`, `--always-ask`, `--header 'Name: value'` (repeatable) and `--form`. |
 | `secret remove <name>` | Delete a secret and revoke it from every role. |
 | `role list` | Unlock and list roles, terminal switch state, grants, and the roles each also has. |
 | `role add <project>/<name> [--no-terminal] [--client <c>]` | Create a role and print its one-time token and agent snippet. |
@@ -117,7 +117,7 @@ An agent asks with `request_access` for a secret it does not have. `serve` shows
 
 ## Updating
 
-`agentkeys-cli update --check` checks GitHub Releases for `RitoGamingPLZ/agentkeys` and prints whether a newer version exists. Running `agentkeys-cli update` downloads the archive for your platform, verifies its SHA-256 against the release's `SHA256SUMS`, extracts only `agentkeys-cli`, and atomically replaces the current executable (on Windows it renames the running `.exe` aside to `.exe.old` and cleans it on the next update). If you installed through Homebrew or Scoop, prefer your package manager so its recorded version stays current.
+`agentkeys-cli update --check` checks GitHub Releases for `RitoGamingPLZ/agentkeys` on demand (never in the background) and prints whether a newer version exists. Prebuilt archives are available for `linux/x86_64`, `macos/aarch64`, and `windows/x86_64`. Running `agentkeys-cli update` checks folder write permissions before downloading, downloads the archive for your platform, verifies its SHA-256 against the release's `SHA256SUMS`, extracts only `agentkeys-cli`, and replaces the current executable without touching the vault or taking `agentkeys.lock`. On Unix the swap is an atomic rename; on Windows the new executable is staged as `.agentkeys-cli.exe.new` and swapped via two renames with rollback (renaming the running `.exe` aside to `.exe.old` and removing it on the next `agentkeys-cli update` run). A running `agentkeys-cli serve` keeps the old version until restarted. If you installed through Homebrew or Scoop, prefer your package manager so its recorded version stays current. `SHA256SUMS` is fetched from the same GitHub Release as the archive, so it detects broken or altered transfers rather than a takeover of the release itself.
 
 ## Locking with the desktop app
 

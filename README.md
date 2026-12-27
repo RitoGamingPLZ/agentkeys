@@ -9,7 +9,7 @@ Full desktop guide: **[app/README.md](app/README.md)**. Headless CLI guide: **[d
 ## How it works
 
 1. **Create a password-locked vault.** Choose a password (at least 10 characters). `agentkeys` wraps a random 256-bit vault key with Argon2id and ChaCha20-Poly1305 and keeps encrypted secrets in your OS credential store (Windows Credential Manager, macOS Keychain, or Linux Secret Service).
-2. **Add scoped secrets.** Each secret is global or tied to one project, pinned to one HTTPS base URL, and can limit allowed path regexes, require `always_ask`, attach static non-secret headers (for example Anthropic or Notion version headers), or encode request bodies as form data (for example Stripe).
+2. **Add scoped secrets.** Each secret is global or tied to one project, pinned to one HTTPS base URL, and can limit allowed path regexes, require `always_ask`, attach static non-secret headers (for example Anthropic or Notion version headers), or encode request bodies as form data (for example Stripe). 17 built-in service templates fill in common API addresses and auth headers automatically.
 3. **Create roles for each job.** Roles (`<project>/<name>`) get their own bearer token (`ak_...`) and separate `read` (`GET`/`HEAD`) and `write` (`POST`/`PUT`/`PATCH`/`DELETE`) grants (`off`, `ask`, `allow`). A session starts with its token's role, and you can grant extra roles of the same project for one session or permanently (`also`), either from the role panel or when an agent calls `request_role`.
 4. **Approve sensitive calls.** When a grant is `ask`, you approve in the native Slint popup (`agentkeys-ask`, with a 900 ms accidental-click guard, scroll-to-end gate, and Wayland layer-shell support that does not steal keyboard focus) or inline in the agent's terminal via MCP form elicitation (Claude Code, Codex, T3 Code). "Allow for 15 minutes" covers one secret, one session, and reading or changing separately. Denials apply backoff cooldowns (5 s, 15 s, 1 min, 5 min).
 5. **Add missing keys without chat leaks.** When an agent lacks access, it calls `request_access`. Clicking **Add secret** opens the form prefilled with the project, name, auth type, and role grant (using `agentkeys`' own URL for known services; an agent-suggested URL is filled in only if you click **Use this address**). You paste the key once, save, and the waiting agent continues.
@@ -35,7 +35,7 @@ Agents connected to `http://127.0.0.1:47321/mcp` see four tools:
           v
   +-------------------------------------------------------------------+
   |  Desktop app (GPL-3.0-only)           Headless CLI (Apache-2.0)   |
-  |  agentkeys       (core, ~6.4 MB)      agentkeys-cli serve         |
+  |  agentkeys       (core, ~6.6 MB)      agentkeys-cli serve         |
   |   |- tray icon, no web view            |- interactive TTY prompts |
   |   |- agentkeys-window (Slint, demand)  |- scriptable setup        |
   |   +- agentkeys-ask    (Slint popup)    +- SSH / WSL / servers     |
@@ -46,14 +46,14 @@ Agents connected to `http://127.0.0.1:47321/mcp` see four tools:
   agentkeys.toml (settings, no values/tokens) + audit.db + agentkeys.log
 ```
 
-- **No web view or GTK:** all desktop UI is software-rendered with Slint 1.19. Every release is checked by [packaging/agentkeys/linked.py](packaging/agentkeys/linked.py). On Linux, the idle core uses ~6.4 MB private memory (~6.8 MB PSS) and negligible CPU; the popup and main window run only when needed.
+- **No web view or GTK:** all desktop UI is software-rendered with Slint 1.19. Every release is checked by [packaging/agentkeys/linked.py](packaging/agentkeys/linked.py). On Linux, the idle core uses ~6.6 MB private memory (~7.1 MB PSS) and negligible CPU; the popup and main window run only when needed.
 - **Local-only server:** listens strictly on `127.0.0.1:47321`, requires a per-role bearer token, checks `Host`, and refuses any `Origin` header.
 - **Exclusive coordination:** both `agentkeys` and `agentkeys-cli serve` hold `agentkeys.lock` in the data folder so mutating CLI commands never overwrite `agentkeys.toml` concurrently.
 - **No cloud, no telemetry.** Release update checks are opt-out (Settings toggle or `AGENTKEYS_NO_UPDATE_CHECK=1`), query only GitHub Releases for this repo, verify SHA-256 checksums, wait for confirmation, and lock the vault before applying.
 
 ## Install desktop app
 
-The builds are **not signed** yet, so Windows and macOS show a warning on first launch (see [app/README.md](app/README.md#first-start-of-an-unsigned-app)). On supported desktop installs, `agentkeys` can notify you and apply verified updates after confirmation (or run `agentkeys-cli update [--check]` for the CLI). For Homebrew, Scoop, or `.deb` installs, update with the same tool you used to install.
+The builds are **not signed** yet, so Windows and macOS show a warning on first launch (see [app/README.md](app/README.md#first-start-of-an-unsigned-app)). On supported desktop installs, `agentkeys` can notify you and apply verified updates after confirmation (see [app/README.md](app/README.md#updates); or run `agentkeys-cli update [--check]` for the CLI). For Homebrew, Scoop, or `.deb` installs, update with the same tool you used to install.
 
 **macOS (Apple Silicon, M1 or newer), Homebrew**
 
@@ -156,17 +156,19 @@ Get-FileHash .\agentkeys-windows-x64-setup.exe   # compare with SHA256SUMS
 | Path | Purpose | Licence |
 |------|---------|---------|
 | `app/` | Desktop workspace: `agentkeys` core, `agentkeys-window`, and `agentkeys-ask` (Slint 1.19 software renderer). | GPL-3.0-only |
-| `broker/` | Shared `agentkeys-broker` library (vault, roles, grants, approvals, terminal elicitation, loopback MCP server, OS keychain adapter). | Apache-2.0 |
+| `broker/` | Shared `agentkeys-broker` library (vault, roles, grants, approvals, terminal elicitation, loopback MCP server, OS keychain adapter, verified release updates). | Apache-2.0 |
 | `cli/` | Headless `agentkeys-cli` binary sharing `agentkeys-broker`. | Apache-2.0 |
 | `core/`, `src/` | Upstream `mcp-warden` core and CLI, kept minimal for security merges. | Apache-2.0 |
 | `skills/agentkeys/`, `plugins/agentkeys/` | Reusable Agent Skill and Claude Code plugin. | Apache-2.0 |
 | `packaging/agentkeys/` | Linkage check, smoke/battle tests, release notes, Homebrew/Scoop/winget packaging. | Apache-2.0 |
 
+Requires Rust 1.101.0 (see `rust-toolchain.toml`).
+
 ```bash
 # Headless CLI (on Linux install libdbus-1-dev pkg-config)
 cargo build --locked --release -p agentkeys-cli
 
-# Desktop app (on Linux also install libfontconfig1-dev libxkbcommon-dev)
+# Desktop app (on Linux also install libfontconfig1-dev libxkbcommon-dev; runtime needs libxkbcommon-x11-0)
 cargo build --locked --release --manifest-path app/Cargo.toml
 
 # Full local check suite

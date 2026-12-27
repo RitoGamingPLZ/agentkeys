@@ -10,7 +10,7 @@
     {
       "name": "agentkeys",
       "source": "./plugins/agentkeys",
-      "description": "Teaches Claude Code to use agentkeys role-scoped HTTP presets (list_presets, proxy_http, request_access) so API keys never enter your context window.",
+      "description": "Teaches Claude Code to use agentkeys role-scoped HTTP presets (list_presets, proxy_http, request_role, request_access) so API keys never enter your context window.",
       "version": "0.1.0",
       "category": "security",
       "homepage": "https://github.com/RitoGamingPLZ/agentkeys"
