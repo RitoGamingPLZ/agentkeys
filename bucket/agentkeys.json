@@ -1,13 +1,13 @@
 {
-    "version": "0.1.20",
+    "version": "0.1.21",
     "description": "Decide which AI agent may use which of your API keys",
     "homepage": "https://github.com/RitoGamingPLZ/agentkeys",
     "license": "GPL-3.0-only",
     "notes": "agentkeys is not signed yet.",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/RitoGamingPLZ/agentkeys/releases/download/app-v0.1.20/agentkeys-windows-x64-portable.zip",
-            "hash": "892c9cb66cf0c8c411de7db9da459e753d51d0fad158dfa7b7fc954f86529ce5"
+            "url": "https://github.com/RitoGamingPLZ/agentkeys/releases/download/app-v0.1.21/agentkeys-windows-x64-portable.zip",
+            "hash": "44c0b2b07e02e3a06532c3c6684427e2ab03b90927137583ffb5d7e75d181f05"
         }
     },
     "bin": "agentkeys.exe",

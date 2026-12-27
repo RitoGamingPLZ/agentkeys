@@ -1,7 +1,7 @@
 # Written by packaging/agentkeys/render.sh on every release. Do not edit.
 cask "agentkeys" do
-  version "0.1.20"
-  sha256 "22fac14e3fe61d7ef548895da71236f1ee7a25fbae4c81450df14434cc3d61a4"
+  version "0.1.21"
+  sha256 "645384cf6e7a95831c40df1942072a7cea0bd8e7a00b5d9c389d7d012c065425"
 
   url "https://github.com/RitoGamingPLZ/agentkeys/releases/download/app-v#{version}/agentkeys-macos-arm64.dmg"
   name "agentkeys"
