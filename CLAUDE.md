@@ -34,7 +34,10 @@ what it does. The layers:
   `vault.rs` the password and the encryption of stored values;
   `approvals.rs` open questions, in the app and in an agent's terminal;
   `server.rs` the one local HTTP MCP server; `keychain.rs` the OS store
-  under the service name `agentkeys`.
+  under the service name `agentkeys`; `update.rs` GitHub Releases checker
+  and SHA-256-verified downloader.
+- `cli/`: `agentkeys-cli` headless binary sharing `agentkeys-broker` and
+  `agentkeys.lock`, with interactive terminal prompts and `update [--check]`.
 - `app/`: the desktop app, a workspace of its own with three binaries talking
   over stdin/stdout pipes (`app/src/channel.rs`): `agentkeys` (the core: tray,
   broker, local server, no web view), `agentkeys-window` (the main window) and
@@ -62,8 +65,9 @@ win for `broker/` and `app/`):
   sent, project, paths, `always_ask`, fixed headers, form). The settings file also carries a tag
   under a key derived from the vault key, checked at unlock.
 - While locked no secret is used and nothing is approved, viewed or changed.
-- The password is typed only in the app's own window: never in a terminal,
-  never over MCP.
+- The password is typed only in the app's own window (or in an interactive
+  terminal with echo disabled in `agentkeys-cli`): never via CLI arguments,
+  piped stdin, or MCP.
 - An "allow for a while" is kept by the broker, never by mcp-warden's
   executor: it holds for one session and preset, only while the preset and
   token are as approved and until any lock, pause, reset or change. Read and
@@ -108,8 +112,10 @@ win for `broker/` and `app/`):
   user confirmation, lock the vault before applying an update, and are never
   exposed through MCP or `agentkeys-ask`.
 - No web view and no GTK in any program of the app.
-- `cargo test --workspace` covers `core/`, `src/` and `broker/`. The app is
-  checked with `cargo clippy --manifest-path app/Cargo.toml`.
+- `cargo test --workspace` covers `core/`, `src/`, `broker/`, and `cli/`. The
+  app is checked with `cargo clippy --locked --manifest-path app/Cargo.toml
+  --all-targets -- -D warnings` and `cargo test --locked --manifest-path
+  app/Cargo.toml`, or run everything at once with `sh scripts/check.sh`.
 
 Limits, to be stated honestly:
 

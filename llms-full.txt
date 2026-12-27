@@ -14,16 +14,16 @@ When developers run multiple AI coding agents across side projects (for example 
 2. Roles (`<project>/<name>`) get their own bearer token (`ak_...`) and per-secret `read` (`GET`/`HEAD`) and `write` (`POST`/`PUT`/`PATCH`/`DELETE`) grants (`off`, `ask`, `allow`).
 3. Agents connect to `http://127.0.0.1:47321/mcp` using their role token and call four tools: `list_presets`, `proxy_http`, `request_access`, and `request_role`. (`get_secret_for_env` is intentionally disabled.)
 4. Credentials are encrypted inside the OS credential store (Windows Credential Manager local persistence, macOS Keychain, Linux Secret Service) under a random 256-bit vault key wrapped via Argon2id + ChaCha20-Poly1305.
-5. Approvals work either inline inside the agent's terminal via MCP form elicitation (empty schema, Approve/Decline) or in `agentkeys-ask` (native Slint software-rendered popup, ~13 MB RAM on Linux, no focus stealing, scroll-to-end gate, 900 ms accidental-click guard).
+5. Approvals work either inline inside the agent's terminal via MCP form elicitation (empty schema, Approve/Decline) or in `agentkeys-ask` (native Slint software-rendered popup, ~13 MB RAM on Linux, Wayland layer-shell `zwlr_layer_shell_v1` support without focus stealing, scroll-to-end gate, 900 ms accidental-click guard).
 6. Approvals "for 15 minutes" apply only to one session, one preset revision, and separately to reading vs changing. Any edit, lock, pause, token rotation, or reset invalidates open windows immediately.
 7. Denials enforce backoff cooldowns (5 s, 15 s, 60 s, 300 s) per role + secret.
 
 ## Architecture and measured footprint (Linux x64)
 
-- `agentkeys` (core): tray (`ksni` / `tray-icon` + `muda`), `agentkeys-broker`, local HTTP MCP server, vault, audit DB. Links no web view library. Idle private memory: **6.2 MB** on Linux (Docker).
-- `agentkeys-window` (main UI): Slint software renderer (~15 MB private), spawned only while open and ended on close.
+- `agentkeys` (core): tray (`ksni` / `tray-icon` + `muda`), `agentkeys-broker`, local HTTP MCP server, vault, audit DB. Links no web view library. Idle private memory: **~6.6 MB** (~7.1 MB PSS) on Linux (Docker).
+- `agentkeys-window` (main UI): Slint 1.19 software renderer (~15 MB private), spawned only while open and ended on close.
 - `agentkeys-ask` (approval & unlock popup): Slint 1.19 software renderer (~13.1 MB PSS / 12.0 MB private, ~30 ms first frame on Linux Xvfb vs ~262 MB PSS / ~400 ms for a web view popup).
-- `agentkeys-cli` (headless CLI, Apache-2.0): shares `agentkeys-broker` directly for SSH, WSL, and Linux servers, with `agentkeys.lock` coordination against the desktop core.
+- `agentkeys-cli` (headless CLI, Apache-2.0): shares `agentkeys-broker` directly for SSH, WSL, and Linux servers, with `agentkeys.lock` coordination against the desktop core. Includes `serve`, `doctor`, `status --json`, `audit`, `pause`/`resume`, and `update [--check]`.
 
 ## Install commands
 
@@ -66,7 +66,7 @@ Claude Code plugin:
 1. Read `AGENTS.md` and `CLAUDE.md` first.
 2. Pick an open issue labeled `good first issue` or `help wanted` at https://github.com/RitoGamingPLZ/agentkeys/issues.
 3. Respect the licence boundary: never move code from `app/` (GPL-3.0-only) into `core/`, `src/`, `broker/`, or `cli/` (Apache-2.0).
-4. Run `sh scripts/check.sh` (plus `fakecore.py check` for `agentkeys-ask`).
+4. Run `sh scripts/check.sh` (plus `fakecore.py check` and `wayland.py` for `agentkeys-ask`).
 5. Never expose secret values, passwords, or role tokens in logs, errors, tests, or CLI arguments.
 6. Avoid em dashes in UI copy and docs; use Conventional Commits.
 

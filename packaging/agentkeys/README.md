@@ -18,12 +18,14 @@ switched off outside `ermoluk/mcp-warden`.
 
 The cask is at the repository root and the Scoop manifest in `bucket/`, so this
 one repository is both the Homebrew tap and the Scoop bucket. The repository
-must be **public**, or downloads, taps and attestations do not work.
+must be **public**, or downloads, release update checks, taps and attestations
+do not work.
 
 ## Going live (once)
 
 1. Choose `owner/name`, then run `sh packaging/agentkeys/set-repo.sh owner/name`
-   and commit the change.
+   and commit the change. Also update `REPO` and `REPO_URL` in
+   `broker/src/update.rs` so release update checks point to your fork.
 2. Create the public GitHub repository. Do not add files to it on GitHub.
 3. In Settings > Actions > General, allow Actions. If an organization limits
    `GITHUB_TOKEN`, allow read and write permissions for workflows.

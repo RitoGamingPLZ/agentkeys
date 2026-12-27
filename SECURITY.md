@@ -21,6 +21,7 @@ In scope: anything that breaks the invariants in [AGENTS.md](AGENTS.md), [CLAUDE
 - a program of the app loading a web view library;
 - cross-process channel issues between `agentkeys`, `agentkeys-window`, and `agentkeys-ask` (`app/src/channel.rs`);
 - `agentkeys-cli` accepting passwords on argv or piped stdin, or racing with a running desktop instance on `agentkeys.lock`;
+- release-update issues: bypassing the GitHub Release host/URL allow-list or `SHA256SUMS` verification, overwriting a foreign install or AppImage path, installing without user confirmation or without locking the vault, or exposing update commands via MCP or `agentkeys-ask`;
 - tampering with or deleting audit log entries through `agentkeys` or `mcp-warden`.
 
 Out of scope: a compromised OS user account, malware reading process memory while the vault is unlocked, or an agent performing actions legitimately granted to its role. Honest limits are documented in [app/README.md](app/README.md#what-it-does-not-protect-against).
@@ -31,4 +32,6 @@ Only the latest release receives security fixes. Every commit on `main` builds, 
 
 ## Audit reports
 
+- [December 6, 2026](docs/security/security-audit-2026-12-06.md): upstream `mcp-warden` audit that shipped as 0.6.2.
+- [November 9, 2026](docs/security/security-audit-2026-11-09.md): upstream `mcp-warden` audit that shipped as 0.6.1.
 - [November 2026](docs/security/security-audit-2026-11.md): upstream `mcp-warden` audit that shipped as 0.5.4.
