@@ -144,7 +144,7 @@ Limits, to be stated honestly:
 | SSH client                 | `russh` 0.65                   |
 | AWS request signing        | `aws-sigv4` 1.6                |
 | SQLite                     | `rusqlite` (bundled)           |
-| Desktop notifications      | `notify-rust` 4.18             |
+| Desktop notifications      | `notify-rust` 4.19             |
 | TOML                       | `serde` + `toml`               |
 | Logging                    | `tracing` (always to stderr)   |
 | Secret zeroing             | `zeroize`                      |

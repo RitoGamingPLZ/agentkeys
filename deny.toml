@@ -14,6 +14,12 @@ ignore = [
     # what the attack targets. It goes away only if RSA keys are dropped
     # (owner decision 2026-11-03: keep them) or rsa ships a fix.
     { id = "RUSTSEC-2023-0071", reason = "rsa via russh: no fix released; signing only" },
+    # zbus 5.19.1 has the fix, but the advisory lists only 6.9.0 as patched
+    # (https://github.com/rustsec/advisory-db/pull/3841 adds 5.19.1). Only
+    # app/Cargo.lock has zbus 5, through ksni, accesskit and Slint, so
+    # .cargo/audit.toml does not need this. Never go below 5.19.1; remove
+    # this once the advisory lists it.
+    { id = "RUSTSEC-2026-0724", reason = "app only: zbus 5.19.1 has the fix, advisory not updated yet" },
 ]
 # Unmaintained and unsound crates deep in the tree are reported, not fatal:
 # each is listed by `cargo deny check advisories` and reviewed per release.
